@@ -65,6 +65,12 @@ Sources:
 | 3         | stopped at a limit (time, steps or tokens); the answer may be partial |
 | 130       | stopped (Ctrl+C or a termination signal)                              |
 
+## In an editor or another client
+
+`tradingagents acp` serves the [Agent Client Protocol](https://agentclientprotocol.com) on standard input and output, for clients that show the conversation themselves (Zed, Orca and others). Each conversation is a saved session: the client resumes it by its id, and `tradingagents sessions` lists it as any other. A question shows as it does in the terminal: the answer streams with its citations numbered and its sources after it, each tool call is a call of its own, the plan is the client's plan, and an agent the main agent briefs shows its calls and its report inside the call that briefed it.
+
+The client switches the mode between auto and plan; in plan mode the reply is a research plan, and asking to carry it out (in either mode) runs it. Stopping in the client stops the running question. `--model`, `--reasoning` and `--limit` apply to every session it opens. A question the agent would ask you (`ask_user`) is not asked: as with `-p`, it goes on with what it has.
+
 ## Sessions
 
 Every session is kept. `tradingagents sessions` lists them, newest first; `--continue` takes up the latest and `--resume <id>` a given one, in the terminal or with `-p`.

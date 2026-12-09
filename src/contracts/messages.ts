@@ -897,6 +897,7 @@ function usage(app: string): string {
     ["--continue", "continue the latest session (with -p too)"],
     ["--resume <id>", "continue a session, here or in your Tauric account (with -p too)"],
     ["--limit key=value", "set a limit for this run, such as question.time=20m (repeatable)"],
+    ["acp", "serve the Agent Client Protocol on stdio, for editors and other clients"],
     ["sessions", "list sessions, newest first, with those in your Tauric account when sync is on"],
     ["sessions delete <id> [--yes]", "delete a session (and its copy in your Tauric account)"],
     ["sync on|off|status", "sync sessions with your Tauric account"],
