@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { serveAcp } from "../acp/server.js";
 import { reportChinaData, startChinaData } from "../cn/startup.js";
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
@@ -122,7 +123,9 @@ async function main(argv: string[]): Promise<number> {
     toErr(`${refused.join("\n")}\n\n${USAGE}\n`);
     return EXIT_USAGE;
   }
-  const headless = values.prompt !== undefined;
+  // A client on the Agent Client Protocol asks the questions: like -p, nobody is at a terminal.
+  const acp = command === "acp";
+  const headless = values.prompt !== undefined || acp;
   if (!headless && (!process.stdin.isTTY || !process.stdout.isTTY)) {
     toErr(`${message("cli.needsTerminal", { app: APP_NAME })}\n`);
     return EXIT_USAGE;
@@ -335,6 +338,30 @@ async function main(argv: string[]): Promise<number> {
     );
   // Account deletions that could not be sent before go now, while the session runs.
   if (syncSetup) void sendPendingDeletions(paths.home, syncSetup.remote).catch(() => {});
+  if (acp) {
+    for (const notice of notices) toErr(`${notice}\n`);
+    // Each session runs on the model chosen as it opens, as a session started or resumed in the chat does.
+    const code = await serveAcp(
+      {
+        start: async () => {
+          const runs = await chooseFor();
+          const session = await Session.start(paths.home, runs.build, report, runs.sync);
+          return { session, model: modelLabel(runs.model), window: runs.context.window };
+        },
+        resume: async (id) => {
+          const runs = await chooseFor(id);
+          const replayKey = modelReplayKey(runs.model);
+          const session = await Session.resume(paths.home, id, replayKey, runs.build, report, runs.sync);
+          return { session, model: modelLabel(runs.model), window: runs.context.window };
+        },
+      },
+      process.stdin,
+      process.stdout,
+    );
+    // Every session is closed by now; what a stopped turn still holds open is not waited for.
+    endNow = true;
+    return code;
+  }
   let session: Session;
   try {
     session = await openSession(
@@ -427,6 +454,11 @@ async function main(argv: string[]): Promise<number> {
   } finally {
     await (host ?? session).close();
   }
+}
+
+/** A model as `--model` names it. */
+function modelLabel(model: ModelRoute): string {
+  return `${model.provider}/${model.model}`;
 }
 
 function sameRoute(a: RouteName | undefined, b: RouteName): boolean {

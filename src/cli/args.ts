@@ -43,7 +43,7 @@ const ARGUMENTS: Record<string, number> = {
   logout: 1,
   update: 0,
 };
-/** Flags only a question (a session or -p) reads. */
+/** Flags only a question (a session, -p or acp) reads. */
 const RUN_FLAGS = ["prompt", "limit", "json", "continue", "resume", "model", "reasoning"] as const;
 
 /**
@@ -62,6 +62,14 @@ export function misuseOf(
     if (extra !== undefined) return message("cli.unexpectedArgument", { argument: extra });
     if ((command === "login" || command === "logout") && rest[0] !== "chatgpt")
       return message("cli.sayChatgpt", { app: APP_NAME, command });
+    return undefined;
+  }
+  if (command === "acp") {
+    const flag = (["prompt", "json", "continue", "resume", "yes"] as const).find(
+      (name) => values[name] !== undefined,
+    );
+    if (flag) return message("cli.flagNotFor", { flag, command });
+    if (rest[0] !== undefined) return message("cli.unexpectedArgument", { argument: rest[0] });
     return undefined;
   }
   if (values.yes && command !== "sessions")
