@@ -4,8 +4,10 @@
  * The slash commands: one registry that the command menu, `/help` and the input all read. A command acts
  * through the app's actions only, so it never reaches into the views.
  */
+import { statSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { writeAtomic } from "../config/index.js";
 import { errorText, message } from "../contracts/index.js";
 import { CHANGELOG } from "./changelog.generated.js";
@@ -191,13 +193,14 @@ export const COMMANDS: readonly Command[] = [
     summary: "save the last answer as a PDF report, the transcript as Markdown, or both",
     whileRunning: true,
     run(context, args) {
-      // `pdf` or `md`, then the file as typed (its own spaces kept); a bare path is the transcript's.
-      const direct = /^(pdf|md)(?:\s+([\s\S]*))?$/i.exec(args);
-      const kind = (direct?.[1]?.toLowerCase() ?? "md") as "pdf" | "md";
+      // `pdf`, `md` or `both`, then the file or folder as typed (its own spaces kept); a bare path is the
+      // transcript's.
+      const direct = /^(pdf|md|both)(?:\s+([\s\S]*))?$/i.exec(args);
+      const what = (direct?.[1]?.toLowerCase() ?? "md") as Exported;
       const typed = direct ? (direct[2] ?? "") : args;
       if (!args) return context.flow((ui) => exportFlow(context, ui));
-      if (kind === "pdf" && !context.report()) return context.notice("warn", message("app.noReport"));
-      void exportTo(context, [{ kind, path: typed ? expandHome(typed) : defaultPath(context, kind) }]);
+      if (what !== "md" && !context.report()) return context.notice("warn", message("app.noReport"));
+      void exportTo(context, exportFiles(what, typed, context.info.session));
     },
   },
   {
@@ -241,9 +244,53 @@ export const COMMANDS: readonly Command[] = [
   },
 ];
 
+/** What `/export` saves: the report, the transcript, or both. */
+type Exported = "pdf" | "md" | "both";
+
+/** The name an export gets when none is typed: named after the session. */
+function defaultName(session: string | undefined, kind: "pdf" | "md"): string {
+  return `tradingagents-${session ?? "session"}.${kind}`;
+}
+
 /** Where an export goes when no path is given: the working directory, named after the session. */
 function defaultPath(context: CommandContext, kind: "pdf" | "md"): string {
-  return resolve(`tradingagents-${context.info.session ?? "session"}.${kind}`);
+  return resolve(defaultName(context.info.session, kind));
+}
+
+/**
+ * Where an export goes, as typed: nothing is the working directory; a folder (one that exists, or a path
+ * ending in a separator, made when missing) gets `name` in it; anything else is the file. `~` is the home
+ * folder.
+ */
+export function exportPath(typed: string, name: string, isFolder = folderExists): string {
+  const trimmed = typed.trim();
+  if (!trimmed) return resolve(name);
+  const path = expandHome(trimmed);
+  return /[/\\]$/.test(trimmed) || isFolder(path) ? join(path, name) : path;
+}
+
+/** The files `/export` writes for `what` and the path typed; both is one name with the two extensions. */
+export function exportFiles(
+  what: Exported,
+  typed: string,
+  session: string | undefined,
+  isFolder = folderExists,
+): { kind: "pdf" | "md"; path: string }[] {
+  if (what !== "both") return [{ kind: what, path: exportPath(typed, defaultName(session, what), isFolder) }];
+  const base = exportPath(typed, defaultName(session, "md"), isFolder).replace(/\.(pdf|md)$/i, "");
+  return [
+    { kind: "pdf", path: `${base}.pdf` },
+    { kind: "md", path: `${base}.md` },
+  ];
+}
+
+/** Whether `path` is a folder that exists. */
+function folderExists(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** A path as typed, `~` taken as the home folder. */
@@ -269,7 +316,10 @@ async function exportTo(
     }
     // Owner-only: a transcript or report holds the questions and what the tools returned.
     const error = await (report ? reportPdf(report) : Promise.resolve(context.transcript()))
-      .then((data) => writeAtomic(path, data, { mode: 0o600 }))
+      .then(async (data) => {
+        await mkdir(dirname(path), { recursive: true });
+        await writeAtomic(path, data, { mode: 0o600 });
+      })
       .then(
         () => undefined,
         (failure: unknown) => failure ?? new Error("export failed"),
@@ -292,7 +342,7 @@ async function exportTo(
 
 /**
  * Bare `/export`: what to save (the report, the transcript, or both), then where, the working directory's
- * file offered; Esc on the path goes back to the choice. Choosing the report with no answer yet says so and
+ * file offered (a folder typed gets the offered name in it); Esc on the path goes back to the choice. Choosing the report with no answer yet says so and
  * asks again.
  */
 async function exportFlow(context: CommandContext, ui: FormUI): Promise<void> {
@@ -332,15 +382,7 @@ async function exportFlow(context: CommandContext, ui: FormUI): Promise<void> {
       hint: message("app.exportWhereHint", { separator: SEPARATOR }),
     });
     if (field === BACK) continue;
-    const typed = field.take() || homePath(offered);
-    const path = expandHome(typed);
-    if (what === "both") {
-      const base = path.replace(/\.(pdf|md)$/i, "");
-      await exportTo(context, [
-        { kind: "pdf", path: `${base}.pdf` },
-        { kind: "md", path: `${base}.md` },
-      ]);
-    } else await exportTo(context, [{ kind: what as "pdf" | "md", path }]);
+    await exportTo(context, exportFiles(what as Exported, field.take(), context.info.session));
     return;
   }
 }
