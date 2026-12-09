@@ -8,6 +8,7 @@
 import { BUILT_IN, builtinCatalog, type Catalog, matchTools, withSkills } from "../agents/catalog.js";
 import type { AgentSpec } from "../agents/index.js";
 import { mainPrompt } from "../agents/prompts.js";
+import { modelFetch } from "../cn/model-proxy.js";
 
 import {
   APP_NAME,
@@ -156,7 +157,7 @@ export function createEngine(settings: EngineSettings): Engine {
   const client = provider.client({
     stallMs: limits.modelStallMs,
     ...(settings.chatgptAuthPath ? { chatgptAuthPath: settings.chatgptAuthPath } : {}),
-    ...(settings.fetch ? { fetch: settings.fetch } : {}),
+    ...modelFetch(settings.fetch),
     ...(settings.secrets ? { secrets: settings.secrets } : {}),
   });
   const { sampling } = provider;

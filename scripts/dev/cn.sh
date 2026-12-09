@@ -8,6 +8,8 @@
 # Python: TRADINGAGENTS_PYTHON if set, else ~/.venvs/tradingagents-akshare/bin/python if it exists, else
 # python3. It must have akshare (pip install akshare). The app starts it in the background and reaches
 # China's sites directly; set TRADINGAGENTS_AKSHARE_PROXY=keep to send akshare through your proxy too.
+# For a proxy on the model's requests only (OpenAI from China), set TRADINGAGENTS_MODEL_PROXY, such as
+# http://127.0.0.1:8118; the terminal then needs no global HTTPS_PROXY.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
