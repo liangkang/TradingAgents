@@ -9,6 +9,7 @@
  * white, the brand green only on the rules and the product's name.
  */
 import PDFDocument from "pdfkit";
+import { chineseFace } from "../../cn/pdf-fonts.js";
 import { APP_TITLE, MAKER, message } from "../../contracts/index.js";
 import { REPO, SITE } from "../links.js";
 import fonts from "./fonts.generated.json" with { type: "json" };
@@ -34,7 +35,7 @@ const AFTER = 7;
 const INDENT = 14;
 const HEADING = { 1: 15, 2: 12.5, 3: 11 } as Record<number, number>;
 
-type Face = "regular" | "bold" | "mono";
+type Face = "regular" | "bold" | "mono" | "cjk" | "cjkBold";
 
 /** Each page's foot, beside its number: the product and its site, each linking to its address. */
 const FOOT_LINKS: { text: string; link?: string }[] = [
@@ -73,6 +74,10 @@ function within(ranges: readonly (readonly number[])[], point: number): boolean 
 /** Whether the text face (both weights) has a glyph for `point`. */
 const covered = (point: number) => within(fonts.covered, point);
 
+/** The system's Chinese face for `point` in `face`'s weight, when it has the glyph (src/cn/pdf-fonts.ts). */
+const chinese = (point: number, face: Face): Face | undefined =>
+  chineseFace()?.has(point) ? (face === "bold" || face === "cjkBold" ? "cjkBold" : "cjk") : undefined;
+
 /**
  * How many characters of `report` neither face can set (a script such as Chinese): they show as empty boxes,
  * which the export says.
@@ -89,7 +94,13 @@ export function uncovered(report: Report): number {
   for (const text of texts)
     for (const char of text) {
       const point = char.codePointAt(0) ?? 0;
-      if (!/\s/.test(char) && !covered(point) && !within(fonts.monoCovered, point)) count++;
+      if (
+        !/\s/.test(char) &&
+        !covered(point) &&
+        !within(fonts.monoCovered, point) &&
+        !chinese(point, "regular")
+      )
+        count++;
     }
   return count;
 }
@@ -116,10 +127,13 @@ function partTexts(parts: readonly Part[]): string[] {
 
 /** `text` in `face`, split where the text face lacks a character: those stretches are set in the mono face. */
 function faced(text: string, face: Face): { text: string; face: Face }[] {
-  if (face === "mono") return [{ text, face }];
   const out: { text: string; face: Face }[] = [];
   for (const char of text) {
-    const want: Face = char === "\n" || covered(char.codePointAt(0) ?? 0) ? face : "mono";
+    const point = char.codePointAt(0) ?? 0;
+    const want: Face =
+      char === "\n" || (face === "mono" ? within(fonts.monoCovered, point) : covered(point))
+        ? face
+        : (chinese(point, face) ?? "mono");
     const last = out.at(-1);
     if (last?.face === want) last.text += char;
     else out.push({ text: char, face: want });
@@ -129,7 +143,11 @@ function faced(text: string, face: Face): { text: string; face: Face }[] {
 
 /** The face a whole string can be set in: the mono face when the text face lacks any of it. */
 function faceFor(text: string, face: Face): Face {
-  return [...text].every((char) => covered(char.codePointAt(0) ?? 0)) ? face : "mono";
+  const points = [...text].map((char) => char.codePointAt(0) ?? 0);
+  const has = (point: number) => (face === "mono" ? within(fonts.monoCovered, point) : covered(point));
+  if (points.every(has)) return face;
+  const other = chinese(points.find((point) => !has(point)) ?? 0, face);
+  return other && points.every((point) => chineseFace()?.has(point)) ? other : "mono";
 }
 
 /** The report as PDF bytes. */
@@ -149,6 +167,11 @@ export async function reportPdf(report: Report): Promise<Uint8Array> {
   doc.registerFont("regular", Buffer.from(fonts.regular, "base64"));
   doc.registerFont("bold", Buffer.from(fonts.bold, "base64"));
   doc.registerFont("mono", Buffer.from(fonts.mono, "base64"));
+  const cjk = chineseFace();
+  if (cjk) {
+    doc.registerFont("cjk", cjk.regular.path, cjk.regular.face as string);
+    doc.registerFont("cjkBold", cjk.bold.path, cjk.bold.face as string);
+  }
   const chunks: Buffer[] = [];
   doc.on("data", (chunk: Buffer) => chunks.push(chunk));
   const ended = new Promise<void>((resolve, reject) => {
@@ -179,22 +202,35 @@ export async function reportPdf(report: Report): Promise<Uint8Array> {
       faced(run.text, run.code ? "mono" : run.bold ? "bold" : "regular").map((piece) => ({ run, ...piece })),
     );
     if (!pieces.length) return;
-    doc.x = x;
-    pieces.forEach(({ run, text, face }, index) => {
-      doc
-        .font(face)
-        .fontSize(run.code || run.cite ? size - 1 : size)
-        .fillColor(run.cite ? MUTED : run.link ? BRAND_TEXT : color);
-      const options = {
-        continued: index < pieces.length - 1,
-        features: FEATURES,
-        lineGap: LINE_GAP,
-        ...(run.italic ? { oblique: 10 } : {}),
-        ...(run.link ? { link: run.link, underline: true } : { link: null, underline: false }),
-      };
-      if (index === 0) doc.text(text, x, doc.y, { ...options, width: w });
-      else doc.text(text, options);
-    });
+    // Each line break starts a line of its own: PDFKit places the piece after a break in continued text
+    // wrongly once the face changes (it overlaps the line), so no continued text runs across one.
+    const lines: (typeof pieces)[] = [[]];
+    for (const piece of pieces) {
+      piece.text.split("\n").forEach((text, index) => {
+        if (index > 0) lines.push([]);
+        if (text) lines.at(-1)?.push({ ...piece, text });
+      });
+    }
+    for (const line of lines) {
+      // An empty line keeps its height.
+      const shown = line.length ? line : [{ ...(pieces[0] as (typeof pieces)[number]), text: " " }];
+      doc.x = x;
+      shown.forEach(({ run, text, face }, index) => {
+        doc
+          .font(face)
+          .fontSize(run.code || run.cite ? size - 1 : size)
+          .fillColor(run.cite ? MUTED : run.link ? BRAND_TEXT : color);
+        const options = {
+          continued: index < shown.length - 1,
+          features: FEATURES,
+          lineGap: LINE_GAP,
+          ...(run.italic ? { oblique: 10 } : {}),
+          ...(run.link ? { link: run.link, underline: true } : { link: null, underline: false }),
+        };
+        if (index === 0) doc.text(text, x, doc.y, { ...options, width: w });
+        else doc.text(text, options);
+      });
+    }
   };
 
   const table = (part: Extract<Part, { kind: "table" }>, x: number, w: number) => {
@@ -274,7 +310,7 @@ export async function reportPdf(report: Report): Promise<Uint8Array> {
           doc.y += AFTER;
           break;
         case "code": {
-          doc.font("mono").fontSize(SMALL);
+          doc.font(faceFor(part.text, "mono")).fontSize(SMALL);
           const height =
             doc.heightOfString(part.text, { width: w - 16, lineGap: 1.5, features: FEATURES }) + 12;
           // A block that fits on a page starts on one; a longer one starts here once a few lines fit.
@@ -345,7 +381,7 @@ export async function reportPdf(report: Report): Promise<Uint8Array> {
   if (asked.length) {
     const inner = width - 28;
     const heights = asked.map(({ label, text }) => {
-      doc.font("regular").fontSize(BODY);
+      doc.font(faceFor(text, "regular")).fontSize(BODY);
       return (
         doc.heightOfString(text, { width: inner, lineGap: LINE_GAP, features: FEATURES }) + (label ? 11 : 0)
       );
