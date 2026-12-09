@@ -18,12 +18,14 @@ import {
   type RouteName,
 } from "../contracts/index.js";
 import { DEFAULT_LIMITS, type Limits, MODEL, SYNC } from "../contracts/limits.js";
+import type { AkshareBridge } from "../data/akshare/bridge.js";
+import { akshareProvider } from "../data/akshare/provider.js";
 import type { Capability, DailyBars, PriceHistory } from "../data/capabilities.js";
 import { DataError } from "../data/errors.js";
 import { PolymarketClient } from "../data/polymarket/client.js";
 import { polymarketProvider } from "../data/polymarket/provider.js";
 import { CAPABILITY_LABELS, type KeyFix, type Providers, route } from "../data/router.js";
-import { ROUTES } from "../data/routes.js";
+import { ROUTES } from "../data/routes-cn.js";
 import { TauricApplications } from "../data/tauric/applications.js";
 import { TauricClient } from "../data/tauric/client.js";
 import { tauricProvider } from "../data/tauric/provider.js";
@@ -43,6 +45,8 @@ type EngineSettings = {
   /** What a question and its agents may use; the defaults (step guards only) unless given. */
   limits?: Limits;
   tauricKey?: string;
+  /** The running akshare bridge, for China market data; none without it. */
+  akshare?: AkshareBridge;
   version: string;
   /** The clock turns are dated by (tests fix it). */
   today?: Date;
@@ -171,13 +175,11 @@ export function createEngine(settings: EngineSettings): Engine {
             ),
           ),
         };
-  const { capabilities: data, available: served } = route(
-    settings.providers ?? dataProviders(settings, clock),
-    {
-      ...(keyFix ? { keyFix } : {}),
-    },
-  );
-  const offered = dataTools(data, clock);
+  const providers = settings.providers ?? dataProviders(settings, clock);
+  const { capabilities: data, available: served } = route(providers, {
+    ...(keyFix ? { keyFix } : {}),
+  });
+  const offered = dataTools(data, clock, providers.akshare);
   // Every tool is offered; one whose data no source here serves says so when called, and the
   // session shows the sign-up nudge then (once).
   const tools = offered.map(([, tool]) => tool);
@@ -259,10 +261,11 @@ export function createEngine(settings: EngineSettings): Engine {
 
 /** The providers a setup has: Tauric with a key; Yahoo and Polymarket need none. */
 export function dataProviders(
-  settings: Pick<EngineSettings, "tauricKey" | "fetch">,
+  settings: Pick<EngineSettings, "tauricKey" | "fetch" | "akshare">,
   clock: Clock = () => new Date(),
 ): Providers {
   return {
+    ...(settings.akshare ? { akshare: akshareProvider(settings.akshare, { now: clock }) } : {}),
     ...(settings.tauricKey
       ? {
           tauric: tauricProvider(

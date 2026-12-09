@@ -1,0 +1,203 @@
+// Copyright 2026 Tauric Research
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The Python side of the akshare bridge, run as `python -c` so nothing is written to disk. It reads one
+ * JSON request per line ({"id", "fn", "args"}), calls the named akshare function when it is allowed,
+ * and writes one JSON reply per line ({"id", "ok", "data"} or {"id", "ok": false, "error"}). A table
+ * comes back as {"columns", "rows"}, dates as ISO text and missing numbers as null. The first line it
+ * writes says whether akshare could be imported. akshare's own printing goes to stderr, so it cannot
+ * break the protocol on stdout.
+ */
+
+/** The akshare functions the bridge may call; any other name is refused. */
+export const ALLOWED_FUNCTIONS = [
+  // Listings, the trading calendar, quotes and daily bars.
+  "stock_info_a_code_name",
+  "calendar_trade_date_hist_sina",
+  "stock_bid_ask_em",
+  "stock_zh_a_spot_tx",
+  "stock_zh_a_hist_em",
+  "stock_zh_a_hist_sina",
+  "stock_zh_a_hist_tx",
+  "index_zh_daily_em",
+  "index_zh_daily_sina",
+  "index_zh_daily_tx",
+  // Statements, filings, profiles, news.
+  "stock_financial_report_sina",
+  "stock_zh_a_disclosure_report_cninfo",
+  "stock_profile_cninfo",
+  "stock_value_em",
+  "stock_news_em",
+  "stock_news_global_cls",
+  // Analysts, the report schedule, segments, earnings notices, valuation, unlocks.
+  "stock_profit_forecast_ths",
+  "stock_report_disclosure",
+  "stock_zygc_em",
+  "stock_yjyg_em",
+  "stock_yjkb_em",
+  "stock_industry_pe_ratio_cninfo",
+  "stock_restricted_release_queue_em",
+  // Insider trades, pledges; margin, fund flow, dragon-tiger, block trades, limit pools, concept boards.
+  "stock_share_hold_change_sse",
+  "stock_share_hold_change_szse",
+  "stock_gpzy_individual_pledge_ratio_detail_em",
+  "stock_margin_detail_sse",
+  "stock_margin_detail_szse",
+  "stock_fund_flow_individual_hist_em",
+  "stock_lhb_stock_detail_date_em",
+  "stock_lhb_stock_detail_em",
+  "stock_dzjy_detail_em",
+  "stock_zt_pool_em",
+  "stock_zt_pool_dtgc_em",
+  "stock_zt_pool_zbgc_em",
+  "stock_fund_flow_concept_ths",
+  // Corporate actions and ownership.
+  "stock_fhps_detail_em",
+  "stock_gdfx_top_10_em",
+  "stock_gdfx_free_top_10_em",
+  // Macro series and market views.
+  "macro_china_cpi",
+  "macro_china_ppi",
+  "macro_china_pmi",
+  "macro_china_social_financing",
+  "macro_china_new_financial_credit",
+  "macro_china_consumer_goods_retail",
+  "macro_china_gdp",
+  "interest_rate_shibor_js",
+  "fx_boc_rate_sina",
+  "macro_china_money_supply_em",
+  "interest_rate_lpr_em",
+  "bond_zh_us_yield_em",
+  "index_zh_spot_sina",
+  "stock_board_industry_name_em",
+  "stock_board_industry_summary_ths",
+  "bond_china_yield",
+  "index_analysis_daily_sw",
+] as const;
+
+export type AllowedFunction = (typeof ALLOWED_FUNCTIONS)[number];
+
+/** Functions that read a whole market and take longer than a call is allowed by default, with their time. */
+export const SLOW_FUNCTIONS: Partial<Record<AllowedFunction, number>> = {
+  // Reads the code lists of all three exchanges: about a minute.
+  stock_info_a_code_name: 120_000,
+  // Every A-share's quote from Tencent: about 20 seconds.
+  stock_zh_a_spot_tx: 60_000,
+  // An index's whole history from Tencent, a year a page: about 10 seconds.
+  index_zh_daily_tx: 60_000,
+  // cninfo's announcements for a range of days, thirty a page: a busy company's ten years is many pages.
+  stock_zh_a_disclosure_report_cninfo: 90_000,
+  // A stock's every trading day's valuation since 2018: about 20 seconds.
+  stock_value_em: 60_000,
+  // The LPR's history since 1991, four pages: about 13 seconds.
+  interest_rate_lpr_em: 60_000,
+  stock_fund_flow_concept_ths: 60_000,
+};
+
+/** Worker threads: calls run in parallel up to this, so Eastmoney's limits are not tripped. */
+export const WORKERS = 4;
+
+/**
+ * The functions behind Eastmoney's quote servers (push2), by server: a server that stops answering a
+ * computer that asks too often is not asked for a while (akshare's `Push2RateLimitError` says so), and
+ * Eastmoney limits each server on its own (push2his limited, push2ex still answers). Only functions whose
+ * requests go to push2 hosts belong here; others (THS, ChinaBond, Tencent, Eastmoney's datacenter) keep
+ * answering.
+ */
+export const EASTMONEY_PUSH2: Readonly<Partial<Record<AllowedFunction, "push2" | "push2his" | "push2ex">>> = {
+  stock_bid_ask_em: "push2",
+  stock_board_industry_name_em: "push2",
+  stock_zh_a_hist_em: "push2his",
+  index_zh_daily_em: "push2his",
+  stock_fund_flow_individual_hist_em: "push2his",
+  stock_zt_pool_em: "push2ex",
+  stock_zt_pool_dtgc_em: "push2ex",
+  stock_zt_pool_zbgc_em: "push2ex",
+};
+
+export const BRIDGE_SCRIPT = String.raw`
+import sys, json, math, threading, datetime, decimal
+from concurrent.futures import ThreadPoolExecutor
+
+out = sys.stdout
+sys.stdout = sys.stderr
+lock = threading.Lock()
+
+def write(message):
+    line = json.dumps(message, ensure_ascii=False, default=plain)
+    with lock:
+        out.write(line + "\n")
+        out.flush()
+
+def plain(value):
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        return value.isoformat()
+    if isinstance(value, decimal.Decimal):
+        return float(value)
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if hasattr(value, "item"):
+        return value.item()
+    return str(value)
+
+def cell(value):
+    if value is None:
+        return None
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    try:
+        import pandas
+        if value is pandas.NaT or (not isinstance(value, (str, bytes, list, dict)) and pandas.isna(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
+        value = value.item()
+        if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+            return None
+    if isinstance(value, (datetime.datetime, datetime.date)) or hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+def shaped(result):
+    import pandas
+    if isinstance(result, pandas.DataFrame):
+        frame = result.reset_index(drop=True)
+        return {"columns": [str(c) for c in frame.columns],
+                "rows": [[cell(v) for v in row] for row in frame.itertuples(index=False, name=None)]}
+    if isinstance(result, pandas.Series):
+        return {"columns": ["item", "value"], "rows": [[str(k), cell(v)] for k, v in result.items()]}
+    return result
+
+try:
+    import akshare
+except Exception as error:
+    write({"ready": False, "error": type(error).__name__ + ": " + str(error)})
+    sys.exit(0)
+
+allowed = set(json.loads(sys.argv[1]))
+write({"ready": True, "version": getattr(akshare, "__version__", None)})
+
+def run(request):
+    rid = request.get("id")
+    name = request.get("fn")
+    try:
+        if name not in allowed:
+            raise PermissionError("akshare." + str(name) + " is not allowed")
+        result = getattr(akshare, name)(**(request.get("args") or {}))
+        write({"id": rid, "ok": True, "data": shaped(result)})
+    except Exception as error:
+        write({"id": rid, "ok": False, "error": {"type": type(error).__name__, "message": str(error)[:500]}})
+
+pool = ThreadPoolExecutor(max_workers=int(sys.argv[2]))
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        request = json.loads(line)
+    except ValueError:
+        continue
+    pool.submit(run, request)
+pool.shutdown(wait=False, cancel_futures=True)
+`;

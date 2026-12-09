@@ -1,7 +1,10 @@
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 /** The data tools an agent may be given, each with the capability it reads, and the compute tools. */
+import { CHINA_TOOL_NAMES } from "../cn/china-tools.js";
+import { chinaDataTools } from "../cn/tools.js";
 import type { Clock } from "../contracts/index.js";
+import { chinaExtrasOf } from "../data/akshare/provider.js";
 import type { Capabilities, Capability } from "../data/capabilities.js";
 import { calcTool } from "./calc.js";
 import { estimatesTool, ownershipTool, profileTool } from "./company.js";
@@ -78,12 +81,16 @@ export const DATA_TOOLS: readonly DataToolEntry[] = [
 
 /** The names of the data tools, which agents may name. */
 export function dataToolNames(): string[] {
-  return DATA_TOOLS.map((entry) => entry.name);
+  return [...DATA_TOOLS.map((entry) => entry.name), ...CHINA_TOOL_NAMES];
 }
 
-/** The data tools made from `data`, each with the capability it reads. */
-export function dataTools(data: Capabilities, clock: Clock): [Capability, Tool][] {
-  return DATA_TOOLS.map((entry) => [entry.capability, entry.make(data, clock)]);
+/** The data tools made from `data`, each with the capability it reads; `akshare` serves the China tools. */
+export function dataTools(data: Capabilities, clock: Clock, akshare?: unknown): [Capability, Tool][] {
+  return chinaDataTools(
+    DATA_TOOLS.map((entry) => [entry.capability, entry.make(data, clock)]),
+    data,
+    chinaExtrasOf(akshare),
+  );
 }
 
 /** The compute tools: arithmetic and statistics over values and recorded results, read from no source. */

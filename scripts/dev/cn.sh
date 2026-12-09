@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Start TradingAgents from source with China market data (akshare) on.
+#
+#   scripts/dev/cn.sh                     the interactive session (TUI)
+#   scripts/dev/cn.sh -p "茅台现价多少？"   one question, headless
+#   scripts/dev/cn.sh --model deepseek/deepseek-pro   any of the app's flags
+#
+# Python: TRADINGAGENTS_PYTHON if set, else ~/.venvs/tradingagents-akshare/bin/python if it exists, else
+# python3. It must have akshare (pip install akshare). The app starts it in the background and reaches
+# China's sites directly; set TRADINGAGENTS_AKSHARE_PROXY=keep to send akshare through your proxy too.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DEFAULT_VENV="$HOME/.venvs/tradingagents-akshare/bin/python"
+
+if [[ -z "${TRADINGAGENTS_PYTHON:-}" ]]; then
+  if [[ -x "$DEFAULT_VENV" ]]; then TRADINGAGENTS_PYTHON="$DEFAULT_VENV"; else TRADINGAGENTS_PYTHON="python3"; fi
+fi
+export TRADINGAGENTS_PYTHON
+
+if ! command -v bun >/dev/null 2>&1; then
+  echo "bun is not installed: https://bun.sh (or: npm i -g bun)" >&2
+  exit 1
+fi
+
+# Say up front whether China data will be on (the app says so too, but later).
+if version="$("$TRADINGAGENTS_PYTHON" -I -c 'import akshare; print(akshare.__version__)' 2>/dev/null)"; then
+  echo "China market data: akshare $version ($TRADINGAGENTS_PYTHON)" >&2
+else
+  echo "China market data is off: no akshare in $TRADINGAGENTS_PYTHON." >&2
+  echo "  Install it:  uv venv ~/.venvs/tradingagents-akshare && uv pip install -p ~/.venvs/tradingagents-akshare akshare" >&2
+  echo "  Or set TRADINGAGENTS_PYTHON to a Python that has it. Starting without it." >&2
+fi
+
+cd "$ROOT"
+exec bun src/cli/main.tsx "$@"

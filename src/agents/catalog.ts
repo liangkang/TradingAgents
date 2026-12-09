@@ -10,6 +10,7 @@
 import type { Dirent } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { chinaAgents, chinaSkills } from "../cn/agents.js";
 import { errorText, message } from "../contracts/index.js";
 import { type AgentFile, parseAgentFile } from "./agent-file.js";
 import { BUILTIN_AGENTS, BUILTIN_SKILLS } from "./builtin.generated.js";
@@ -31,8 +32,8 @@ export type Catalog = {
 
 export function builtinCatalog(): Catalog {
   return {
-    agents: BUILTIN_AGENTS.map((agent) => ({ ...agent, source: BUILT_IN })),
-    skills: BUILTIN_SKILLS.map((skill) => ({ ...skill, source: BUILT_IN })),
+    agents: chinaAgents(BUILTIN_AGENTS).map((agent) => ({ ...agent, source: BUILT_IN })),
+    skills: chinaSkills(BUILTIN_SKILLS).map((skill) => ({ ...skill, source: BUILT_IN })),
     notices: [],
   };
 }

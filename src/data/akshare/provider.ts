@@ -1,0 +1,231 @@
+// Copyright 2026 Tauric Research
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * akshare as a data provider: A-share stocks and China indices, through the Python bridge
+ * (docs/adr/0001). It answers only China's instruments and says `unsupported` at once for anything else,
+ * so it can stand first in every route without costing other markets a request. Its data stays on this
+ * computer: it does not sync.
+ */
+import type { DataProvider, InstrumentMatch } from "../capabilities.js";
+import { DataError } from "../errors.js";
+import { corporateActions } from "./actions.js";
+import type { AkshareBridge } from "./bridge.js";
+import { tradingCalendar } from "./calendar.js";
+import { estimates } from "./estimates.js";
+import { events } from "./events.js";
+import { filings } from "./filings.js";
+import { flows } from "./flows.js";
+import { fundamentals } from "./fundamentals.js";
+import { topHolders } from "./holders.js";
+import { chinaInstrument, INDICES, listingOf, priced, SOURCE } from "./listing.js";
+import { macro } from "./macro.js";
+import { markets } from "./markets.js";
+import { type CodeNames, codeNames } from "./names.js";
+import { news } from "./news.js";
+import { type Adjust, prices } from "./prices.js";
+import { profiles } from "./profiles.js";
+import { statements } from "./statements.js";
+
+export type { Adjust };
+
+export function akshareProvider(bridge: AkshareBridge, options: { now?: () => Date } = {}) {
+  const now = options.now ?? (() => new Date());
+  const names = codeNames(bridge, now);
+  tradingCalendar(bridge, now);
+  const price = prices(bridge, names, now);
+  const statement = statements(bridge, names, now);
+  const filing = filings(bridge, names, now);
+  const article = news(bridge, names, now);
+  const company = profiles(bridge, names, now);
+  const actions = corporateActions(bridge, names, now);
+  const series = macro(bridge, now);
+  const views = markets(bridge, series, now);
+  const expected = estimates(bridge, actions, now);
+  const holders = topHolders(bridge, names, (symbol, signal) => statement.reports(symbol, signal), now);
+
+  const provider = {
+    name: SOURCE,
+    capabilities: {
+      quotes: {
+        quote: (key, call?) => price.quote(key, call?.signal),
+        many: async (keys, call?) => {
+          // Not one of them China's: another source's batch, at once. In a mixed batch, each other
+          // market's instrument is `unsupported` on its own, and the router asks the next source for it.
+          if (!keys.some(isChina)) {
+            throw new DataError("unsupported", "akshare serves A-shares only", { source: SOURCE });
+          }
+          const answers = await Promise.allSettled(keys.map((key) => price.quote(key, call?.signal)));
+          return {
+            quotes: answers.flatMap((answer, i) =>
+              answer.status === "fulfilled" ? [{ instrument: keys[i] as string, quote: answer.value }] : [],
+            ),
+            errors: answers.flatMap((answer, i) =>
+              answer.status === "rejected"
+                ? [
+                    {
+                      instrument: keys[i] as string,
+                      message: String((answer.reason as Error)?.message ?? answer.reason),
+                      ...(answer.reason instanceof DataError ? { kind: answer.reason.kind } : {}),
+                    },
+                  ]
+                : [],
+            ),
+          };
+        },
+      },
+      priceHistory: {
+        daily: (key, window, call?) => price.daily(key, window, call?.signal),
+        // Both from akshare, or neither: a comparison never mixes sources.
+        dailyPair: async ([first, second], window, call?) => {
+          priced(first);
+          priced(second);
+          return [
+            await price.daily(first, window, call?.signal),
+            await price.daily(second, window, call?.signal),
+          ];
+        },
+      },
+      statements: {
+        statement: (symbol, query, call?) => statement.statement(symbol, query, call),
+      },
+      filings: {
+        list: (symbol, query, call?) => filing.list(symbol, query, call),
+        section: (target) => filing.section(target),
+      },
+      profiles: {
+        profile: (symbol, call?) => company.profile(symbol, call),
+        analyst: (symbol, call?) => expected.analyst(symbol, call),
+        calendar: (symbol, call?) => expected.calendar(symbol, call),
+      },
+      ownership: {
+        holders: (symbol, query, call?) => holders.holders(symbol, query, call),
+        transactions: (symbol) => holders.transactions(symbol),
+      },
+      corporateActions: {
+        list: (symbol, call?) => actions.list(symbol, call),
+      },
+      news: {
+        articles: (query, call?) => article.articles(query, call),
+        article: (id) => article.article(id),
+      },
+      macroSeries: {
+        search: (query) => series.search(query),
+        observations: (key, query, call?) => series.observations(key, query, call),
+      },
+      markets: {
+        view: (view, call?) => views.view(view, call),
+      },
+      instruments: {
+        search: async (query, kind, call?) => {
+          const matches = await search(query, kind, names, call?.signal);
+          // Nothing of China's: another source may know it.
+          if (!matches.length) {
+            throw new DataError("unsupported", `akshare knows no China instrument matching ${query}`, {
+              source: SOURCE,
+            });
+          }
+          return matches;
+        },
+      },
+    },
+  } satisfies DataProvider;
+  EXTRAS.set(provider, {
+    fundamentals: fundamentals(bridge, company, (symbol, signal) => statement.reports(symbol, signal), now),
+    events: events(bridge, now),
+    flows: flows(bridge, now),
+  });
+  return provider;
+}
+
+/** What akshare serves of China that no capability carries: the China tools read it (src/cn/china-tools.ts). */
+export type ChinaExtras = {
+  fundamentals: ReturnType<typeof fundamentals>;
+  events: ReturnType<typeof events>;
+  flows: ReturnType<typeof flows>;
+};
+
+const EXTRAS = new WeakMap<object, ChinaExtras>();
+
+/** The China extras of an akshare provider; none for any other provider, or none at all. */
+export function chinaExtrasOf(provider: unknown): ChinaExtras | undefined {
+  return provider && typeof provider === "object" ? EXTRAS.get(provider) : undefined;
+}
+
+/** Whether a key names one of China's instruments (a malformed China code counts: it is ours to refuse). */
+function isChina(key: string): boolean {
+  try {
+    return chinaInstrument(key) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+const STOCK_SERVES: InstrumentMatch["serves"] = [
+  "quotes",
+  "priceHistory",
+  "statements",
+  "filings",
+  "news",
+  "profiles",
+  "ownership",
+  "corporateActions",
+];
+
+/**
+ * China instruments whose name or code matches `query`: indices by name, then A-share stocks. Only a query
+ * in Chinese or digits reads the stock list; any other is another source's.
+ */
+async function search(
+  query: string,
+  kind: string | undefined,
+  names: CodeNames,
+  signal?: AbortSignal,
+): Promise<InstrumentMatch[]> {
+  const wanted = query.trim().replace(/\s+/g, "").toUpperCase();
+  if (!wanted) return [];
+  const indices: InstrumentMatch[] =
+    kind && kind !== "index"
+      ? []
+      : Object.entries(INDICES)
+          .filter(
+            ([series, index]) => index.name.toUpperCase().includes(wanted) || series.toUpperCase() === wanted,
+          )
+          .map(([series, index]) => ({
+            key: `series:cn.equity_index.${series}`,
+            name: index.name,
+            type: "index",
+            serves: ["quotes", "priceHistory"],
+          }));
+  if (kind && kind !== "stock" && kind !== "security") return indices;
+  if (!/[一-鿿]/.test(wanted) && !/^\d{1,6}$/.test(wanted)) return indices;
+  // An index named exactly ("沪深300") needs no stock list.
+  if (indices.some((index) => index.name === wanted)) return indices;
+  let table: Map<string, string>;
+  try {
+    table = await names.get(signal);
+  } catch (error) {
+    // The indices found stand without the stock list; with none, the list's failure is the answer.
+    if (indices.length && !signal?.aborted) return indices;
+    throw error;
+  }
+  const stocks: InstrumentMatch[] = [];
+  for (const [code, name] of table) {
+    const plain = name.replace(/\s+/g, "").toUpperCase();
+    if (!(code.startsWith(wanted) || plain.includes(wanted))) continue;
+    let key: string;
+    try {
+      key = listingOf(code).key;
+    } catch {
+      // Beijing listings and other codes that are not A-share stocks here.
+      continue;
+    }
+    stocks.push({ key, name, type: "stock", serves: STOCK_SERVES });
+  }
+  // Exact matches first, then names that start with the query, then the rest.
+  const rank = (match: InstrumentMatch) => {
+    const name = (match.name ?? "").replace(/\s+/g, "").toUpperCase();
+    const code = match.key.slice(-6);
+    return code === wanted || name === wanted ? 0 : name.startsWith(wanted) ? 1 : 2;
+  };
+  return [...indices, ...stocks.sort((a, b) => rank(a) - rank(b)).slice(0, 20)];
+}

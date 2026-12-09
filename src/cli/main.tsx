@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportChinaData, startChinaData } from "../cn/startup.js";
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 /**
@@ -126,6 +127,7 @@ async function main(argv: string[]): Promise<number> {
     toErr(`${message("cli.needsTerminal", { app: APP_NAME })}\n`);
     return EXIT_USAGE;
   }
+  const akshare = startChinaData();
   const modelFlags = {
     ...(values.model !== undefined ? { model: values.model } : {}),
     ...(values.reasoning !== undefined ? { reasoning: values.reasoning } : {}),
@@ -257,6 +259,7 @@ async function main(argv: string[]): Promise<number> {
         model,
         limits: chosen.limits,
         ...(chosen.tauricKey ? { tauricKey: chosen.tauricKey } : {}),
+        akshare,
         version: VERSION,
         contextWindow: context.window,
         modelLimits: {
@@ -290,6 +293,7 @@ async function main(argv: string[]): Promise<number> {
         ? controls.notice(problem)
         : early.push(problem);
   if (settings.sync && !settings.tauricKey) report(message("sync.onWithoutKey"));
+  reportChinaData(akshare, report);
   // Said as what happened, not as a problem.
   if (copied) {
     if (headless) toErr(`${message("app.copiedFromAccount")}\n`);

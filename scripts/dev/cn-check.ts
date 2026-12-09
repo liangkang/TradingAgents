@@ -1,0 +1,207 @@
+// Copyright 2026 Tauric Research
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Self-check of China market data: runs every data tool akshare serves once, against the live sites, and
+ * says which answered. Run it after upgrading akshare, after a rebase, or when a run's China data looks
+ * wrong; China's sites change their pages often, and a broken one shows here first.
+ *
+ *   bun scripts/dev/cn-check.ts            all checks
+ *   bun scripts/dev/cn-check.ts macro      only the checks whose label has "macro"
+ *
+ * Python is TRADINGAGENTS_PYTHON's (python3 when unset); only akshare is routed, so nothing falls back to
+ * another source. Exits 1 when a check fails.
+ */
+import { startChinaData } from "../../src/cn/startup.ts";
+import { akshareProvider } from "../../src/data/akshare/provider.ts";
+import { route } from "../../src/data/router.ts";
+import { dataTools } from "../../src/tools/catalog.ts";
+import { renderResult } from "../../src/tools/render.ts";
+
+type Check = {
+  label: string;
+  tool: string;
+  input: Record<string, unknown> | ((found: Found) => Record<string, unknown> | undefined);
+  /** A refusal this kind is the right answer (what A-shares do not have). */
+  refused?: string;
+};
+type Found = { article?: string | undefined };
+
+const STOCK = "600519";
+const CHECKS: Check[] = [
+  { label: "find_instrument 茅台", tool: "find_instrument", input: { query: "茅台" } },
+  {
+    label: "quote stock and index",
+    tool: "quote",
+    input: { symbols: [STOCK, "series:cn.equity_index.csi300"] },
+  },
+  { label: "price_history forward", tool: "price_history", input: { symbol: STOCK, period: "1mo" } },
+  {
+    label: "price_history none",
+    tool: "price_history",
+    input: { symbol: STOCK, period: "5d", adjust: "none" },
+  },
+  {
+    label: "price_history index",
+    tool: "price_history",
+    input: { symbol: "series:cn.equity_index.csi300", period: "1mo" },
+  },
+  {
+    label: "statements income",
+    tool: "statements",
+    input: { symbol: STOCK, statement: "income_statement", periods: 3 },
+  },
+  {
+    label: "statements balance",
+    tool: "statements",
+    input: { symbol: STOCK, statement: "balance_sheet", periods: 2 },
+  },
+  {
+    label: "statements cash flow",
+    tool: "statements",
+    input: { symbol: STOCK, statement: "cash_flow", periods: 2 },
+  },
+  { label: "filings", tool: "filings", input: { symbol: STOCK, limit: 5 } },
+  { label: "news by stock", tool: "news", input: { symbol: STOCK } },
+  { label: "news market", tool: "news", input: {} },
+  {
+    label: "article (read in the news list)",
+    tool: "article",
+    input: (found) => (found.article ? { id: found.article } : undefined),
+    refused: "invalid",
+  },
+  { label: "profile", tool: "profile", input: { symbol: STOCK } },
+  { label: "estimates", tool: "estimates", input: { symbol: STOCK } },
+  { label: "corporate_actions", tool: "corporate_actions", input: { symbol: STOCK } },
+  { label: "ownership top holders", tool: "ownership", input: { symbol: STOCK, view: "institutional" } },
+  ...[
+    "cn.cpi_yoy",
+    "cn.ppi_yoy",
+    "cn.pmi_manufacturing",
+    "cn.m2_yoy",
+    "cn.social_financing",
+    "cn.retail_sales_yoy",
+    "cn.gdp_ytd_yoy",
+    "cn.lpr_1y",
+    "cn.shibor_3m",
+    "cn.cgb_10y",
+    "cn.usdcny",
+  ].map((series) => ({ label: `macro ${series}`, tool: "macro_series", input: { series, periods: 3 } })),
+  ...[
+    "equity_summary",
+    "indices",
+    "sectors",
+    "gainers",
+    "losers",
+    "most_active",
+    "yield_curve",
+    "sector_rotation",
+    "macro",
+  ].map((view) => ({ label: `markets ${view}`, tool: "markets", input: { view } })),
+  { label: "cn_fundamentals segments", tool: "cn_fundamentals", input: { symbol: STOCK, view: "segments" } },
+  {
+    label: "cn_fundamentals earnings_notices",
+    tool: "cn_fundamentals",
+    input: { symbol: STOCK, view: "earnings_notices" },
+  },
+  {
+    label: "cn_fundamentals valuation",
+    tool: "cn_fundamentals",
+    input: { symbol: STOCK, view: "valuation" },
+  },
+  { label: "cn_events unlocks", tool: "cn_events", input: { symbol: "688981", view: "unlocks" } },
+  {
+    label: "cn_events insider_trades sse",
+    tool: "cn_events",
+    input: { symbol: STOCK, view: "insider_trades" },
+  },
+  {
+    label: "cn_events insider_trades szse",
+    tool: "cn_events",
+    input: { symbol: "000001", view: "insider_trades" },
+  },
+  { label: "cn_events pledges", tool: "cn_events", input: { symbol: "000002", view: "pledges" } },
+  { label: "cn_events pledges none", tool: "cn_events", input: { symbol: STOCK, view: "pledges" } },
+  { label: "cn_flows margin sse", tool: "cn_flows", input: { symbol: STOCK, view: "margin" } },
+  { label: "cn_flows margin szse", tool: "cn_flows", input: { symbol: "000001", view: "margin" } },
+  { label: "cn_flows fund_flow", tool: "cn_flows", input: { symbol: STOCK, view: "fund_flow" } },
+  { label: "cn_flows dragon_tiger", tool: "cn_flows", input: { symbol: "688981", view: "dragon_tiger" } },
+  { label: "cn_flows block_trades", tool: "cn_flows", input: { symbol: "688981", view: "block_trades" } },
+  { label: "cn_flows limit_pools", tool: "cn_flows", input: { view: "limit_pools" } },
+  { label: "cn_flows concepts", tool: "cn_flows", input: { view: "concepts" } },
+];
+
+const only = process.argv[2];
+const clock = () => new Date();
+const bridge = startChinaData();
+const akshare = akshareProvider(bridge, { now: clock });
+const tools = new Map(
+  dataTools(route({ akshare }).capabilities, clock, akshare).map(([, tool]) => [tool.name, tool]),
+);
+const found: Found = {};
+let failed = 0;
+const started = Date.now();
+console.log(
+  `python ${process.env.TRADINGAGENTS_PYTHON || "python3"}: ${await bridge
+    .ready()
+    .then(
+      (state) =>
+        state.kind === "ready" ? "ready" : `${state.kind}: ${"reason" in state ? state.reason : ""}`,
+      String,
+    )}`,
+);
+
+// One at a time: Eastmoney limits how fast one address may ask.
+for (const check of CHECKS.filter((one) => !only || one.label.includes(only))) {
+  const tool = tools.get(check.tool);
+  const input = typeof check.input === "function" ? check.input(found) : check.input;
+  if (!tool || tool.kind === "control") {
+    failed++;
+    console.log(`FAIL  ${check.label}: no data tool ${check.tool}`);
+    continue;
+  }
+  if (!input) {
+    console.log(`SKIP  ${check.label}: an earlier check found nothing to read`);
+    continue;
+  }
+  const at = Date.now();
+  try {
+    const parsed = tool.input.parse(input);
+    const answer = await tool.run(parsed, { signal: AbortSignal.timeout(120_000), clock });
+    if (!("payload" in answer)) throw new Error("not a data answer");
+    remember(check.tool, answer.payload);
+    if (check.refused) throw new Error(`answered, though ${check.refused} was expected`);
+    const text = renderResult({
+      id: "e1",
+      tool: tool.name,
+      label: tool.label?.(parsed as never, answer.payload as never) ?? "",
+      provenance: answer.provenance,
+      payload: answer.payload,
+      ...(tool.render ? { render: tool.render } : {}),
+      ...(tool.table ? { table: tool.table } : {}),
+    });
+    const line =
+      text.split("\n").find((one) => one.trim() && !/^(\[|source:|sources:)/i.test(one.trim())) ?? "";
+    console.log(`OK    ${check.label} (${Date.now() - at} ms): ${line.trim().slice(0, 110)}`);
+  } catch (error) {
+    const kind = (error as { kind?: string }).kind;
+    if (check.refused && kind === check.refused) {
+      console.log(`OK    ${check.label} (${Date.now() - at} ms): refused as expected (${kind})`);
+      continue;
+    }
+    failed++;
+    console.log(
+      `FAIL  ${check.label} (${Date.now() - at} ms): ${kind ? `${kind}: ` : ""}${String((error as Error).message ?? error).slice(0, 300)}`,
+    );
+  }
+}
+console.log(
+  `\n${failed ? `${failed} failed` : "all passed"} in ${Math.round((Date.now() - started) / 1000)} s`,
+);
+bridge.close();
+process.exit(failed ? 1 : 0);
+
+/** What later checks read: an article's id. */
+function remember(tool: string, payload: unknown) {
+  const first = (key: string) => JSON.stringify(payload).match(new RegExp(`"${key}":"([^"]+)"`))?.[1];
+  if (tool === "news") found.article ??= first("id");
+}

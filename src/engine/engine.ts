@@ -12,6 +12,7 @@ import type { AgentFile } from "../agents/agent-file.js";
 import { requestChars } from "../agents/budget.js";
 import { type AgentOutcome, type AgentSpec, cacheKeyOf, runAgent } from "../agents/index.js";
 import { ASKING, modeGuidance, NO_ONE_TO_ASK } from "../agents/prompts.js";
+import { calendarContext } from "../cn/calendar.js";
 import {
   APP_NAME,
   addUsage,
@@ -33,7 +34,6 @@ import {
 import { CALLS, CONTEXT, DEFAULT_LIMITS, type Limits, questionReserve } from "../contracts/limits.js";
 import { citationsOf, type EvidenceRecord, EvidenceStore } from "../tools/evidence-store.js";
 import { type Tool, ToolRegistry } from "../tools/index.js";
-import { calendarContext } from "./calendar.js";
 import { compact, compactionPlan, turnsOf } from "./compaction.js";
 import { type RunRecord, type Skill, TurnRuntime } from "./delegation.js";
 import type { Memory } from "./memory.js";

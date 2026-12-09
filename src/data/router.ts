@@ -17,7 +17,7 @@ import {
   type Sourced,
 } from "./capabilities.js";
 import { DataError, type DataErrorKind, LISTING_STATE_CODES } from "./errors.js";
-import { type ProviderName, ROUTES } from "./routes.js";
+import { type ProviderName, ROUTES } from "./routes-cn.js";
 
 /** Kinds after which the next provider is asked. */
 const NEXT: ReadonlySet<DataErrorKind> = new Set([
