@@ -10,6 +10,7 @@
  */
 import PDFDocument from "pdfkit";
 import { chineseFace } from "../../cn/pdf-fonts.js";
+import { withoutMaker } from "../../cn/report-marks.js";
 import { APP_TITLE, MAKER, message } from "../../contracts/index.js";
 import { REPO, SITE } from "../links.js";
 import fonts from "./fonts.generated.json" with { type: "json" };
@@ -38,18 +39,18 @@ const HEADING = { 1: 15, 2: 12.5, 3: 11 } as Record<number, number>;
 type Face = "regular" | "bold" | "mono" | "cjk" | "cjkBold";
 
 /** Each page's foot, beside its number: the product and its site, each linking to its address. */
-const FOOT_LINKS: { text: string; link?: string }[] = [
+const FOOT_LINKS: { text: string; link?: string }[] = withoutMaker([
   { text: APP_TITLE, link: REPO.url },
   { text: " | " },
   { text: SITE.text, link: SITE.url },
-];
+]);
 
 /** The letterhead: the product and its maker, each linking to its address. */
-const LETTERHEAD: { text: string; face: Face; color: string; link?: string }[] = [
+const LETTERHEAD: { text: string; face: Face; color: string; link?: string }[] = withoutMaker([
   { text: APP_TITLE, face: "bold", color: BRAND_TEXT, link: REPO.url },
   { text: " by ", face: "regular", color: MUTED },
   { text: MAKER, face: "regular", color: MUTED, link: SITE.url },
-];
+]);
 
 /**
  * No ligatures: a ligature's glyph copies out of the PDF as other letters ("filing" as "fling"). Fontkit takes
