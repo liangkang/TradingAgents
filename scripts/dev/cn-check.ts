@@ -63,6 +63,7 @@ const CHECKS: Check[] = [
   { label: "filings", tool: "filings", input: { symbol: STOCK, limit: 5 } },
   { label: "news by stock", tool: "news", input: { symbol: STOCK } },
   { label: "news market", tool: "news", input: {} },
+  { label: "news market a week back", tool: "news", input: { until: weekAgo() } },
   {
     label: "article (read in the news list)",
     tool: "article",
@@ -108,6 +109,12 @@ const CHECKS: Check[] = [
     tool: "cn_fundamentals",
     input: { symbol: STOCK, view: "valuation" },
   },
+  {
+    label: "cn_fundamentals industry",
+    tool: "cn_fundamentals",
+    input: { symbol: STOCK, view: "industry" },
+  },
+  { label: "economic_calendar", tool: "economic_calendar", input: { min_importance: 3 } },
   { label: "cn_events unlocks", tool: "cn_events", input: { symbol: "688981", view: "unlocks" } },
   {
     label: "cn_events insider_trades sse",
@@ -199,6 +206,11 @@ console.log(
 );
 bridge.close();
 process.exit(failed ? 1 : 0);
+
+/** A week before today, as a date. */
+function weekAgo(): string {
+  return new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
+}
 
 /** What later checks read: an article's id. */
 function remember(tool: string, payload: unknown) {

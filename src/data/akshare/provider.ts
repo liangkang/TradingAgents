@@ -11,12 +11,14 @@ import { DataError } from "../errors.js";
 import { corporateActions } from "./actions.js";
 import type { AkshareBridge } from "./bridge.js";
 import { tradingCalendar } from "./calendar.js";
+import { economicCalendar } from "./econ-calendar.js";
 import { estimates } from "./estimates.js";
 import { events } from "./events.js";
 import { filings } from "./filings.js";
 import { flows } from "./flows.js";
 import { fundamentals } from "./fundamentals.js";
 import { topHolders } from "./holders.js";
+import { industries } from "./industries.js";
 import { chinaInstrument, INDICES, listingOf, priced, SOURCE } from "./listing.js";
 import { macro } from "./macro.js";
 import { markets } from "./markets.js";
@@ -36,7 +38,8 @@ export function akshareProvider(bridge: AkshareBridge, options: { now?: () => Da
   const statement = statements(bridge, names, now);
   const filing = filings(bridge, names, now);
   const article = news(bridge, names, now);
-  const company = profiles(bridge, names, now);
+  const sectors = industries(bridge, names, now);
+  const company = profiles(bridge, names, now, sectors);
   const actions = corporateActions(bridge, names, now);
   const series = macro(bridge, now);
   const views = markets(bridge, series, now);
@@ -133,6 +136,8 @@ export function akshareProvider(bridge: AkshareBridge, options: { now?: () => Da
     fundamentals: fundamentals(bridge, company, (symbol, signal) => statement.reports(symbol, signal), now),
     events: events(bridge, now),
     flows: flows(bridge, now),
+    calendar: economicCalendar(bridge, now),
+    industries: sectors,
   });
   return provider;
 }
@@ -142,6 +147,8 @@ export type ChinaExtras = {
   fundamentals: ReturnType<typeof fundamentals>;
   events: ReturnType<typeof events>;
   flows: ReturnType<typeof flows>;
+  calendar: ReturnType<typeof economicCalendar>;
+  industries: ReturnType<typeof industries>;
 };
 
 const EXTRAS = new WeakMap<object, ChinaExtras>();

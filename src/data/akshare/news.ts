@@ -3,16 +3,16 @@
 /**
  * China news through akshare: an A-share's latest articles from Eastmoney's news search (by the stock's
  * name, which finds articles about the company; by its code, which also finds data tables that list it,
- * only until the name list is loaded), and the market's
- * latest from CLS's telegraph (财联社电报), the default market's newswire. Both give only the latest (about
- * ten for a stock, twenty for the market), each with a short excerpt, and no older pages. They are not
+ * only until the name list is loaded), only the latest (about ten), each with a short excerpt; and the
+ * market's flash news (快讯): CLS's telegraph (财联社电报, the latest twenty) with Wallstreetcn's A-share
+ * flash news (华尔街见闻, paged back by time for months), newest first, each item whole. They are not
  * classified by topic, event, tone or impact: a filter on those is not applied (the news overlay says so),
  * since refusing it would cost a skill that asks for "high impact" news its step. A question about another
  * market, or in words (`query`), is another source's.
  *
- * Times are Beijing time at the source, answered in UTC. An article published after the as-of time is not
- * shown; an as-of time before the oldest article served cannot be answered here (the sites keep no
- * history).
+ * Times are Beijing time at the source, answered in UTC. An item published after the as-of time is not
+ * shown. A stock's news as of a time before its oldest article cannot be answered here (the site keeps no
+ * history); the market's is, from Wallstreetcn's, as far back as it keeps.
  */
 import type { News } from "../capabilities.js";
 import { DataError } from "../errors.js";
@@ -28,11 +28,79 @@ type Article = Articles["articles"][number];
 /** The latest articles are kept this long: a question's agents read the same news. */
 const KEEP_MS = 3 * 60_000;
 
-/** Ids of the articles served here: Eastmoney's by its page, CLS's by time and text. */
-const ID = /^(em|cls):/;
+/** Ids of the articles served here: Eastmoney's by its page, CLS's by time and text, Wallstreetcn's by its id. */
+const ID = /^(em|cls|wscn):/;
+
+/** Wallstreetcn's flash news of A-shares, read a page at a time back from a moment. */
+const WSCN_CHANNEL = "a-stock-channel";
+const WSCN_PAGE = 50;
+/** A cursor this module gives: the market's items published before a moment (seconds since the epoch). */
+const CURSOR = /^before:(\d+)$/;
 
 export function news(bridge: AkshareBridge, names: CodeNames, now: () => Date) {
   const latest = shared<Article[]>(KEEP_MS, () => now().getTime());
+
+  /**
+   * The market's flash news up to the as-of time (or before a cursor's moment): CLS's latest and a page of
+   * Wallstreetcn's, merged newest first. One source failing leaves the other's; both failing is the
+   * failure. Nothing at all before the moment means Wallstreetcn keeps no older items.
+   */
+  async function market(
+    query: Parameters<News["articles"]>[0],
+    after: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<Articles> {
+    const cursor = after ? CURSOR.exec(after) : undefined;
+    if (after && !cursor) {
+      throw new DataError("invalid", `${after} is not a cursor this news gave`, {
+        source: SOURCE,
+        retry: "never",
+      });
+    }
+    const asOf = now().toISOString();
+    const until = query.until && query.until < asOf ? query.until : asOf;
+    // Items strictly before this moment, in seconds: the cursor's, or just after the as-of time.
+    const before = cursor ? Number(cursor[1]) : Math.floor(Date.parse(until) / 1000) + 1;
+    const [telegraph, flash] = await Promise.allSettled([
+      latest(
+        "cls",
+        async () =>
+          records(await bridge.call("stock_news_global_cls", { symbol: "全部" }, signal)).flatMap(cls),
+        signal,
+      ),
+      latest(
+        `wscn/${before}`,
+        async () =>
+          records(
+            await bridge.call(
+              "wscn_lives",
+              { channel: WSCN_CHANNEL, cursor: before, limit: WSCN_PAGE },
+              signal,
+            ),
+          ).flatMap(wallstreetcn),
+        signal,
+      ),
+    ]);
+    if (telegraph.status === "rejected" && flash.status === "rejected") throw flash.reason;
+    const page = flash.status === "fulfilled" ? flash.value : [];
+    const beforeIso = new Date(before * 1000).toISOString();
+    const shown = newestFirst([...(telegraph.status === "fulfilled" ? telegraph.value : []), ...page])
+      .filter((one) => one.published_at && one.published_at < beforeIso && one.published_at <= until)
+      .filter((one) => !query.since || (one.published_at as string) >= (query.since as string));
+    if (!shown.length && !after && !query.since) {
+      throw new DataError("unsupported", `akshare's China news reaches no further back than ${until}`, {
+        source: SOURCE,
+      });
+    }
+    const listed = shown.slice(0, query.limit);
+    const last = listed.at(-1)?.published_at;
+    // More when this page held more, or Wallstreetcn's page was full (it has older ones).
+    const more = last && (shown.length > listed.length || page.length >= WSCN_PAGE);
+    return {
+      articles: listed,
+      next_cursor: more ? `before:${Math.floor(Date.parse(last) / 1000)}` : null,
+    };
+  }
 
   return {
     async articles(
@@ -44,34 +112,24 @@ export function news(bridge: AkshareBridge, names: CodeNames, now: () => Date) {
       if (!listing && query.query) {
         throw new DataError("unsupported", "akshare's news is not searched by words", { source: SOURCE });
       }
+      if (!listing) return market(query, query.after, call?.signal);
       if (query.after) {
         throw new DataError(
           "invalid",
-          "China news is served as one page, the latest; there are no older pages",
+          "a stock's China news is served as one page, the latest; there are no older pages",
           {
             source: SOURCE,
             retry: "never",
           },
         );
       }
-      const keyword = listing ? (names.peek(listing.code)?.replace(/\s+/g, "") ?? listing.code) : undefined;
-      const all = keyword
-        ? await latest(
-            `em/${keyword}`,
-            async () =>
-              records(await bridge.call("stock_news_em", { symbol: keyword }, call?.signal)).flatMap(
-                eastmoney,
-              ),
-            call?.signal,
-          )
-        : await latest(
-            "cls",
-            async () =>
-              records(await bridge.call("stock_news_global_cls", { symbol: "全部" }, call?.signal)).flatMap(
-                cls,
-              ),
-            call?.signal,
-          );
+      const keyword = names.peek(listing.code)?.replace(/\s+/g, "") ?? listing.code;
+      const all = await latest(
+        `em/${keyword}`,
+        async () =>
+          records(await bridge.call("stock_news_em", { symbol: keyword }, call?.signal)).flatMap(eastmoney),
+        call?.signal,
+      );
       const asOf = now().toISOString();
       const oldest = all.reduce<string | undefined>(
         (first, one) => (one.published_at && (!first || one.published_at < first) ? one.published_at : first),
@@ -114,8 +172,8 @@ export function newsNotes(symbol: string | undefined, filters: readonly string[]
       : []),
     symbol
       ? "China news from Eastmoney's news search for the stock's name: only its latest articles, each with an excerpt; some mention the stock only in passing."
-      : "The China market's latest news from CLS's telegraph (财联社电报), each item whole.",
-    "Not rated for tone or impact; no older pages.",
+      : "The China market's flash news (快讯): CLS's telegraph (财联社电报, its latest twenty) and Wallstreetcn's A-share flash news (华尔街见闻), newest first, each item whole; page back with `after` (Wallstreetcn's keep a few months). The same event may come from both.",
+    symbol ? "Not rated for tone or impact; no older pages." : "Not rated for tone or impact.",
   ];
 }
 
@@ -152,6 +210,24 @@ function cls(row: Record<string, unknown>): Article[] {
       publisher: "财联社",
       url: null,
       published_at: utcOf(`${day} ${time}`),
+      time_kind: "published",
+      annotations: { summary: body },
+    },
+  ];
+}
+
+/** One flash item of Wallstreetcn's: many have no title, only their text. Its time is the epoch's seconds. */
+function wallstreetcn(row: Record<string, unknown>): Article[] {
+  const body = text(row.text);
+  const seconds = Number(row.time);
+  if (!body || !row.id || !Number.isFinite(seconds)) return [];
+  return [
+    {
+      id: `wscn:${row.id}`,
+      title: text(row.title) ?? headline(body),
+      publisher: "华尔街见闻",
+      url: text(row.uri),
+      published_at: new Date(seconds * 1000).toISOString().replace(".000Z", "Z"),
       time_kind: "published",
       annotations: { summary: body },
     },

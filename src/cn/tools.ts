@@ -71,7 +71,7 @@ export const DESCRIPTION_PATCHES: Readonly<Record<string, readonly (readonly [st
   news: [
     [
       "Page with `after`.",
-      "Page with `after`. China (the default market: an A-share symbol, or no symbol and no query): only the latest articles (about ten for a stock, twenty for the market), each with an excerpt; not classified (topic, event type, tone and impact filters are not applied), no older pages, and not read in full with article.",
+      "Page with `after`. China (the default market: an A-share symbol, or no symbol and no query): for a stock, only its latest articles (about ten), each with an excerpt, no older pages; for the market, flash news (快讯) from CLS and Wallstreetcn, each item whole, paged back with `after`. Not classified (topic, event type, tone and impact filters are not applied), and not read in full with article.",
     ],
   ],
   profile: [

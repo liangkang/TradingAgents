@@ -4,7 +4,7 @@
  * An A-share company's profile through akshare: what it is from cninfo's company page (its industry by
  * the CSRC classification, its board, other share classes, the indices it is in, its main business), and
  * its size and valuation as of the latest close from Eastmoney's daily valuation table (market cap, P/E
- * TTM, P/B, P/S, shares). Facts upstream's profile has no field for (`CHINA_FACTS`) are answered beside
+ * TTM, P/B, P/S, shares), with its Shenwan industry (industries.ts). Facts upstream's profile has no field for (`CHINA_FACTS`) are answered beside
  * the profile's fields; the profile overlay shows them.
  *
  * Valuation is the latest trading day's on or before the as-of day. The valuation table is Eastmoney's
@@ -13,6 +13,7 @@
 import { marketDay } from "../../contracts/market.js";
 import { DataError } from "../errors.js";
 import { type AkshareBridge, records } from "./bridge.js";
+import type { industries } from "./industries.js";
 import { type Listing, listingOf, SOURCE } from "./listing.js";
 import type { CodeNames } from "./names.js";
 import { describe, numberOf } from "./prices.js";
@@ -36,6 +37,7 @@ export type Valuation = {
 
 /** The A-share facts upstream's profile has no field for, in the order the profile shows them. */
 export const CHINA_FACTS = [
+  "sw_industry",
   "legal_name",
   "english_name",
   "former_names",
@@ -50,7 +52,12 @@ export const CHINA_FACTS = [
 /** Tables kept this long: the profile's company facts change rarely, valuation once a day. */
 const KEEP_MS = 10 * 60_000;
 
-export function profiles(bridge: AkshareBridge, names: CodeNames, now: () => Date) {
+export function profiles(
+  bridge: AkshareBridge,
+  names: CodeNames,
+  now: () => Date,
+  sectors?: ReturnType<typeof industries>,
+) {
   const companies = shared<Record<string, unknown>>(KEEP_MS, () => now().getTime());
   const valuations = shared<Valuation[]>(KEEP_MS, () => now().getTime());
 
@@ -83,13 +90,18 @@ export function profiles(bridge: AkshareBridge, names: CodeNames, now: () => Dat
     async profile(symbol: string, call?: { signal?: AbortSignal }) {
       const listing = listingOf(symbol);
       const today = marketDay(now());
-      const [company, history] = await Promise.all([
+      const [company, history, sector] = await Promise.all([
         companyOf(listing, call?.signal),
         valuationsOf(listing, call?.signal).catch((error: unknown) => {
           // The company's facts stand without its valuation.
           if (call?.signal?.aborted) throw error;
           return [] as Valuation[];
         }),
+        // The company's facts stand without its Shenwan industry too.
+        sectors?.of(listing.key, call).catch((error: unknown) => {
+          if (call?.signal?.aborted) throw error;
+          return null;
+        }) ?? null,
       ]);
       const latest = history.filter((day) => day.date <= today).at(-1);
       const text = (column: string) => {
@@ -102,6 +114,9 @@ export function profiles(bridge: AkshareBridge, names: CodeNames, now: () => Dat
       return {
         instrument: describe(listing, names),
         industry: industry ? `${industry}（证监会行业分类）` : null,
+        sw_industry: sector
+          ? `${[sector.level1, sector.level2, sector.level3].filter(Boolean).join(" > ") || sector.code}（申万行业分类，${sector.since} 起）`
+          : null,
         country: "China",
         financial_currency: "CNY",
         ...(latest

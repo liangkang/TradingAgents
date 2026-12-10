@@ -4,7 +4,8 @@
  * The China fork's own data tools, for A-share data upstream's tools have no place for. Each groups
  * several kinds of data behind a `view`, so the model reads one description, not one per kind, and each
  * goes to the specialist that uses it (src/cn/agents.ts): cn_fundamentals to the equity agent, cn_events
- * to the risk agent, cn_flows (src/cn/flows-tool.ts) to the quant and macro agents. They read akshare's China extras directly (no other source has this data); without
+ * to the risk agent, cn_flows (src/cn/flows-tool.ts) to the quant and macro agents, economic_calendar
+ * (src/cn/calendar-tool.ts) to the macro agent. They read akshare's China extras directly (no other source has this data); without
  * akshare running they say China market data is off.
  */
 import { z } from "zod";
@@ -13,11 +14,12 @@ import type { Capability } from "../data/capabilities.js";
 import { referenceTo } from "../tools/references.js";
 import { defineTool, type Tool } from "../tools/tool.js";
 import { amount, isoDate, oneLine, provenanceOf, roomIn, shownOf, symbol } from "../tools/tool-text.js";
+import { calendarTool } from "./calendar-tool.js";
 import { flowsTool } from "./flows-tool.js";
 import { ANSWER, type Answer, aShare, needed } from "./tool-parts.js";
 
 /** The China tools' names, which agents may name. */
-export const CHINA_TOOL_NAMES = ["cn_fundamentals", "cn_events", "cn_flows"] as const;
+export const CHINA_TOOL_NAMES = ["cn_fundamentals", "cn_events", "cn_flows", "economic_calendar"] as const;
 
 /** The China tools, each with the capability it is counted under (both are served by akshare first). */
 export function chinaTools(extras: ChinaExtras | undefined): [Capability, Tool][] {
@@ -25,6 +27,7 @@ export function chinaTools(extras: ChinaExtras | undefined): [Capability, Tool][
     ["statements", fundamentalsTool(extras) as Tool],
     ["corporateActions", eventsTool(extras) as Tool],
     ["priceHistory", flowsTool(extras) as Tool],
+    ["macroSeries", calendarTool(extras) as Tool],
   ];
 }
 
@@ -36,12 +39,13 @@ function fundamentalsTool(extras: ChinaExtras | undefined) {
       "gross profit and margin by industry, product and region (主营构成) for a report period, beside a year earlier. " +
       "earnings_notices: the company's earnings previews (业绩预告) and flash reports (业绩快报) for the periods " +
       "around now, before their reports. valuation: P/E (TTM and static), P/B and P/S against their own history " +
-      "(percentiles over 3 and 5 years) and the industry's static P/E.",
+      "(percentiles over 3 and 5 years) and the industry's static P/E. industry: its Shenwan industry (申万行业, " +
+      "levels 1 to 3), earlier classifications, and the other stocks of its level-3 industry (its peers, for comps).",
     kind: "data",
     parallelSafe: true,
     input: z.object({
       symbol,
-      view: z.enum(["segments", "earnings_notices", "valuation"]),
+      view: z.enum(["segments", "earnings_notices", "valuation", "industry"]),
       period: isoDate
         .optional()
         .describe("segments: the report period's end, such as 2026-06-30 (the latest announced by default)"),
@@ -55,7 +59,9 @@ function fundamentalsTool(extras: ChinaExtras | undefined) {
           ? await source.segments(key, period ? { period } : {}, { signal })
           : view === "earnings_notices"
             ? await source.earningsNotices(key, { signal })
-            : await source.valuation(key, { signal });
+            : view === "industry"
+              ? await needed(extras).industries.peers(key, { signal })
+              : await source.valuation(key, { signal });
       return {
         payload: { symbol: key, view, data: data as Record<string, unknown> },
         provenance: provenanceOf(
@@ -85,6 +91,9 @@ const FUNDAMENTALS_NOTES: Readonly<Record<string, string[]>> = {
   ],
   earnings_notices: [
     "Earnings previews (业绩预告) give a range; forecast_cny is its midpoint as Eastmoney computes it. A flash report (业绩快报) is unaudited; the periodic report that follows may differ.",
+  ],
+  industry: [
+    "Shenwan's industry classification (申万行业分类, 2021 standard: 31 level-1, 134 level-2, 346 level-3 industries), from Shenwan Hongyuan's tables: the one in force on the as-of day. Peers are the other stocks of the same level-3 industry, by code; an old-standard code (before 2021) has no name.",
   ],
   valuation: [
     "Eastmoney's daily valuation since 2018. A percentile is the share of days in the span at or below today's value. The industry's P/E is cninfo's static P/E for the industry cninfo's profile names the company under.",
@@ -135,6 +144,18 @@ function fundamentalsLines(answer: Answer): string[] {
         (one) =>
           `flash report for ${one.period_end}, announced ${one.announced}: revenue ${amount(one.revenue_cny as number | null)} CNY (${one.revenue_growth_percent ?? "?"}% on a year earlier), net profit ${amount(one.net_profit_cny as number | null)} CNY (${one.net_profit_growth_percent ?? "?"}%), EPS ${one.eps ?? "?"}, ROE ${one.roe_percent ?? "?"}%`,
       ),
+    ];
+  }
+  if (answer.view === "industry") {
+    const levels = (one: Record<string, unknown>) =>
+      [one.level1, one.level2, one.level3].filter(Boolean).join(" > ") || "a code of the old standard";
+    const own = data.industry as Record<string, unknown>;
+    const peers = (data.level3_peers ?? []) as Record<string, unknown>[];
+    const earlier = (data.earlier ?? []) as Record<string, unknown>[];
+    return [
+      `${answer.symbol}: Shenwan industry ${levels(own)} (code ${own.code}, since ${own.since}) on ${data.as_of}; stocks: level 1 ${data.level1_count}, level 2 ${data.level2_count}, level 3 ${data.level3_count}`,
+      ...earlier.map((one) => `earlier, from ${one.since}: ${levels(one)} (code ${one.code})`),
+      `level-3 peers (${peers.length}${peers.length < (data.level3_count as number) - 1 ? ` of ${(data.level3_count as number) - 1}` : ""}): ${peers.map((one) => `${one.code} ${one.name ?? ""}${one.listed_today === false ? " (no longer listed)" : ""}`.trim()).join(", ") || "none"}`,
     ];
   }
   const measures = (data.measures ?? {}) as Record<

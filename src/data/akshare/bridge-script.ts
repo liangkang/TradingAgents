@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The Python side of the akshare bridge, run as `python -c` so nothing is written to disk. It reads one
- * JSON request per line ({"id", "fn", "args"}), calls the named akshare function when it is allowed,
+ * JSON request per line ({"id", "fn", "args"}), calls the named akshare function (or one of the fork's own
+ * requests, EXTRAS) when it is allowed,
  * and writes one JSON reply per line ({"id", "ok", "data"} or {"id", "ok": false, "error"}). A table
  * comes back as {"columns", "rows"}, dates as ISO text and missing numbers as null. The first line it
  * writes says whether akshare could be imported. akshare's own printing goes to stderr, so it cannot
@@ -73,6 +74,12 @@ export const ALLOWED_FUNCTIONS = [
   "stock_board_industry_summary_ths",
   "bond_china_yield",
   "index_analysis_daily_sw",
+  "stock_industry_clf_hist_sw",
+  // The fork's own requests, not akshare's (EXTRAS in the script): Wallstreetcn's flash news and economic
+  // calendar, Shenwan's industry names. They go out as akshare's do, from the Python child.
+  "wscn_lives",
+  "wscn_calendar",
+  "sw_industry_names",
 ] as const;
 
 export type AllowedFunction = (typeof ALLOWED_FUNCTIONS)[number];
@@ -92,6 +99,11 @@ export const SLOW_FUNCTIONS: Partial<Record<AllowedFunction, number>> = {
   // The LPR's history since 1991, four pages: about 13 seconds.
   interest_rate_lpr_em: 60_000,
   stock_fund_flow_concept_ths: 60_000,
+  // A week of Wallstreetcn's calendar, every region's: 7 to 25 seconds (2026-12-10), the site is slow.
+  wscn_calendar: 120_000,
+  // Shenwan's classification of every A-share since 2014 and its code table: a few seconds each.
+  stock_industry_clf_hist_sw: 60_000,
+  sw_industry_names: 60_000,
 };
 
 /** Worker threads: calls run in parallel up to this, so Eastmoney's limits are not tripped. */
@@ -175,6 +187,48 @@ except Exception as error:
     write({"ready": False, "error": type(error).__name__ + ": " + str(error)})
     sys.exit(0)
 
+WSCN = "https://api-one-wscn.awtmt.com/apiv1"
+
+def wscn_lives(channel="a-stock-channel", cursor=None, limit=50):
+    import requests
+    params = {"channel": channel, "limit": int(limit)}
+    if cursor:
+        params["cursor"] = int(cursor)
+    reply = requests.get(WSCN + "/content/lives", params=params, timeout=20)
+    reply.raise_for_status()
+    items = ((reply.json() or {}).get("data") or {}).get("items") or []
+    columns = ["id", "time", "title", "text", "score", "uri", "symbols"]
+    rows = [[item.get("id"), item.get("display_time"), item.get("title") or "", item.get("content_text") or "",
+             item.get("score"), item.get("uri"),
+             ",".join(str(one.get("key") or "") for one in (item.get("symbols") or []) if one.get("key"))]
+            for item in items]
+    return {"columns": columns, "rows": rows}
+
+def wscn_calendar(start, end):
+    import requests
+    reply = requests.get(WSCN + "/finance/macrodatas", params={"start": int(start), "end": int(end)}, timeout=100)
+    reply.raise_for_status()
+    items = ((reply.json() or {}).get("data") or {}).get("items") or []
+    columns = ["id", "time", "country", "title", "importance", "actual", "forecast", "previous", "revised",
+               "unit", "kind", "uri", "preview"]
+    rows = [[item.get("id"), item.get("public_date"), item.get("country"), item.get("title"),
+             item.get("importance"), item.get("actual"), item.get("forecast"), item.get("previous"),
+             item.get("revised"), item.get("unit"), item.get("calendar_type"), item.get("uri"),
+             item.get("foresight")]
+            for item in items]
+    return {"columns": columns, "rows": rows}
+
+def sw_industry_names():
+    import io, pandas
+    from akshare.index.index_research_sw import _sw_session
+    from akshare.utils.cons import headers
+    url = "https://www.swsresearch.com/swindex/pdf/SwClass2021/SwClassCode_2021.xls"
+    reply = _sw_session().get(url, headers=headers, timeout=40)
+    reply.raise_for_status()
+    return pandas.read_excel(io.BytesIO(reply.content), dtype={"行业代码": "str"})
+
+EXTRAS = {"wscn_lives": wscn_lives, "wscn_calendar": wscn_calendar, "sw_industry_names": sw_industry_names}
+
 allowed = set(json.loads(sys.argv[1]))
 write({"ready": True, "version": getattr(akshare, "__version__", None)})
 
@@ -184,7 +238,7 @@ def run(request):
     try:
         if name not in allowed:
             raise PermissionError("akshare." + str(name) + " is not allowed")
-        result = getattr(akshare, name)(**(request.get("args") or {}))
+        result = (EXTRAS.get(name) or getattr(akshare, name))(**(request.get("args") or {}))
         write({"id": rid, "ok": True, "data": shaped(result)})
     except Exception as error:
         write({"id": rid, "ok": False, "error": {"type": type(error).__name__, "message": str(error)[:500]}})
