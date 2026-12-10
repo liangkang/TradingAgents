@@ -16,10 +16,17 @@ import { defineTool, type Tool } from "../tools/tool.js";
 import { amount, isoDate, oneLine, provenanceOf, roomIn, shownOf, symbol } from "../tools/tool-text.js";
 import { calendarTool } from "./calendar-tool.js";
 import { flowsTool } from "./flows-tool.js";
+import { globalQuotesTool } from "./global-quotes-tool.js";
 import { ANSWER, type Answer, aShare, needed } from "./tool-parts.js";
 
 /** The China tools' names, which agents may name. */
-export const CHINA_TOOL_NAMES = ["cn_fundamentals", "cn_events", "cn_flows", "economic_calendar"] as const;
+export const CHINA_TOOL_NAMES = [
+  "cn_fundamentals",
+  "cn_events",
+  "cn_flows",
+  "economic_calendar",
+  "global_quotes",
+] as const;
 
 /** The China tools, each with the capability it is counted under (both are served by akshare first). */
 export function chinaTools(extras: ChinaExtras | undefined): [Capability, Tool][] {
@@ -28,6 +35,7 @@ export function chinaTools(extras: ChinaExtras | undefined): [Capability, Tool][
     ["corporateActions", eventsTool(extras) as Tool],
     ["priceHistory", flowsTool(extras) as Tool],
     ["macroSeries", calendarTool(extras) as Tool],
+    ["markets", globalQuotesTool(extras) as Tool],
   ];
 }
 

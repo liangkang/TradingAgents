@@ -13,7 +13,8 @@
  * - macro_series: China's series keys in the description, and how their known_from is had in the notes.
  * - markets: China's views by default, `market: "us"` for the US ones, with notes on what they are.
  * - price_history: `adjust` for an A-share's prices (前复权 forward by default, 后复权 backward, or none).
- * - news: what China's news is (the latest only, unrated), in the description and the answer's notes.
+ * - news: what China's news is (the latest only, unrated), in the description and the answer's notes; a
+ *   query may be two characters (a Chinese word), for Jin10's search.
  * - profile: an A-share's facts upstream's profile has no field for (its board, listing date, H shares,
  *   indices), shown after the profile's own.
  * - ownership: an A-share's ten largest shareholders, with their stakes and changes, for view institutional.
@@ -71,7 +72,7 @@ export const DESCRIPTION_PATCHES: Readonly<Record<string, readonly (readonly [st
   news: [
     [
       "Page with `after`.",
-      "Page with `after`. China (the default market: an A-share symbol, or no symbol and no query): for a stock, only its latest articles (about ten), each with an excerpt, no older pages; for the market, flash news (快讯) from CLS and Wallstreetcn, each item whole, paged back with `after`. Not classified (topic, event type, tone and impact filters are not applied), and not read in full with article.",
+      "Page with `after`. China (the default market: an A-share symbol, or no symbol and no query): for a stock, only its latest articles (about ten), each with an excerpt, no older pages; for the market, flash news (快讯) from CLS, Wallstreetcn and Jin10 (金十数据, when set), each item whole, paged back with `after`. A query in Chinese words (美联储, 原油, 黄金) searches Jin10's flash news and articles, when it is set (a query in English goes to the other sources); its articles are read in full with article. Not classified (topic, event type, tone and impact filters are not applied); other China articles are not read in full with article.",
     ],
   ],
   profile: [
@@ -149,12 +150,12 @@ function overlaid(capability: Capability, tool: Tool, data: Capabilities): [Capa
   if (tool.name === "news") {
     return [
       capability,
-      noted(described, (given) => {
+      noted(newsAgain(described), (given) => {
         const asked = given as Record<string, unknown>;
         const filters = ["topic", "event_type", "sentiment", "impact"].flatMap((name) =>
           asked[name] ? [`${name} ${String(asked[name])}`] : [],
         );
-        return newsNotes(asked.symbol as string | undefined, filters);
+        return newsNotes(asked.symbol as string | undefined, filters, asked.query as string | undefined);
       }),
     ];
   }
@@ -167,6 +168,23 @@ function describedAgain(tool: Tool): Tool {
   // A patch whose text upstream changed is left out here; the overlay's test fails for it.
   const description = patches.reduce((text, [from, to]) => text.replace(from, to), tool.description);
   return { ...tool, description };
+}
+
+/** The news tool taking two-character queries: a search in Chinese is often one word (黄金, 原油). */
+function newsAgain(tool: Tool): Tool {
+  if (tool.kind === "control" || !(tool.input instanceof z.ZodObject)) return tool;
+  const input = tool.input.extend({
+    query: z
+      .string()
+      .trim()
+      .min(2)
+      .max(300)
+      .optional()
+      .describe(
+        "What the articles should be about, in words (in Chinese, one word will do: 黄金, 原油, 美联储)",
+      ),
+  });
+  return { ...tool, input } as Tool;
 }
 
 /** The price_history tool with `adjust` for an A-share's prices, passed to akshare with the request. */

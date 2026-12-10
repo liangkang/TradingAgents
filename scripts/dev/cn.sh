@@ -10,6 +10,8 @@
 # China's sites directly; set TRADINGAGENTS_AKSHARE_PROXY=keep to send akshare through your proxy too.
 # For a proxy on the model's requests only (OpenAI from China), set TRADINGAGENTS_MODEL_PROXY, such as
 # http://127.0.0.1:8118; the terminal then needs no global HTTPS_PROXY.
+# Jin10 (金十数据: flash news, searches in Chinese, world quotes): its token in
+# ~/.tauric/tradingagents/jin10-token, or TRADINGAGENTS_JIN10_TOKEN; without one, Jin10 is off.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,6 +34,11 @@ else
   echo "China market data is off: no akshare in $TRADINGAGENTS_PYTHON." >&2
   echo "  Install it:  uv venv ~/.venvs/tradingagents-akshare && uv pip install -p ~/.venvs/tradingagents-akshare akshare" >&2
   echo "  Or set TRADINGAGENTS_PYTHON to a Python that has it. Starting without it." >&2
+fi
+if [[ -n "${TRADINGAGENTS_JIN10_TOKEN:-}" || -s "$HOME/.tauric/tradingagents/jin10-token" ]]; then
+  echo "Jin10: on" >&2
+else
+  echo "Jin10 is off: put its token in ~/.tauric/tradingagents/jin10-token (from https://mcp.jin10.com/app)." >&2
 fi
 
 cd "$ROOT"

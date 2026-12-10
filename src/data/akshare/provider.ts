@@ -8,6 +8,9 @@
  */
 import type { DataProvider, InstrumentMatch } from "../capabilities.js";
 import { DataError } from "../errors.js";
+import { type Jin10Client, jin10FromEnv } from "../jin10/client.js";
+import { jin10News } from "../jin10/news.js";
+import { jin10Quotes } from "../jin10/quotes.js";
 import { corporateActions } from "./actions.js";
 import type { AkshareBridge } from "./bridge.js";
 import { tradingCalendar } from "./calendar.js";
@@ -30,14 +33,22 @@ import { statements } from "./statements.js";
 
 export type { Adjust };
 
-export function akshareProvider(bridge: AkshareBridge, options: { now?: () => Date } = {}) {
+/**
+ * `jin10`: Jin10's client (its flash news, searches and world quotes join China's), by default from its
+ * token in the environment or the configuration directory (src/data/jin10/client.ts); null for none.
+ */
+export function akshareProvider(
+  bridge: AkshareBridge,
+  options: { now?: () => Date; jin10?: Jin10Client | null } = {},
+) {
   const now = options.now ?? (() => new Date());
+  const jin10 = options.jin10 === undefined ? jin10FromEnv() : (options.jin10 ?? undefined);
   const names = codeNames(bridge, now);
   tradingCalendar(bridge, now);
   const price = prices(bridge, names, now);
   const statement = statements(bridge, names, now);
   const filing = filings(bridge, names, now);
-  const article = news(bridge, names, now);
+  const article = news(bridge, names, now, jin10 ? jin10News(jin10) : undefined);
   const sectors = industries(bridge, names, now);
   const company = profiles(bridge, names, now, sectors);
   const actions = corporateActions(bridge, names, now);
@@ -109,7 +120,7 @@ export function akshareProvider(bridge: AkshareBridge, options: { now?: () => Da
       },
       news: {
         articles: (query, call?) => article.articles(query, call),
-        article: (id) => article.article(id),
+        article: (id, call?) => article.article(id, call),
       },
       macroSeries: {
         search: (query) => series.search(query),
@@ -138,6 +149,7 @@ export function akshareProvider(bridge: AkshareBridge, options: { now?: () => Da
     flows: flows(bridge, now),
     calendar: economicCalendar(bridge, now),
     industries: sectors,
+    ...(jin10 ? { world: jin10Quotes(jin10, now) } : {}),
   });
   return provider;
 }
@@ -149,6 +161,8 @@ export type ChinaExtras = {
   flows: ReturnType<typeof flows>;
   calendar: ReturnType<typeof economicCalendar>;
   industries: ReturnType<typeof industries>;
+  /** Jin10's world quotes, when its token is set. */
+  world?: ReturnType<typeof jin10Quotes>;
 };
 
 const EXTRAS = new WeakMap<object, ChinaExtras>();

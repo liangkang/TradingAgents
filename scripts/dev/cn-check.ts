@@ -24,7 +24,7 @@ type Check = {
   /** A refusal this kind is the right answer (what A-shares do not have). */
   refused?: string;
 };
-type Found = { article?: string | undefined };
+type Found = { article?: string | undefined; jin10Article?: string | undefined };
 
 const STOCK = "600519";
 const CHECKS: Check[] = [
@@ -64,6 +64,14 @@ const CHECKS: Check[] = [
   { label: "news by stock", tool: "news", input: { symbol: STOCK } },
   { label: "news market", tool: "news", input: {} },
   { label: "news market a week back", tool: "news", input: { until: weekAgo() } },
+  { label: "news search jin10", tool: "news", input: { query: "美联储" } },
+  {
+    label: "article jin10 (read whole, found by the news search)",
+    tool: "article",
+    input: (found) => (found.jin10Article ? { id: found.jin10Article } : undefined),
+  },
+  { label: "global_quotes jin10", tool: "global_quotes", input: {} },
+  { label: "global_quotes by name", tool: "global_quotes", input: { codes: ["布伦特原油", "USDCNH"] } },
   {
     label: "article (read in the news list)",
     tool: "article",
@@ -212,8 +220,11 @@ function weekAgo(): string {
   return new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
 }
 
-/** What later checks read: an article's id. */
+/** What later checks read: an article's id, and a Jin10 article's. */
 function remember(tool: string, payload: unknown) {
-  const first = (key: string) => JSON.stringify(payload).match(new RegExp(`"${key}":"([^"]+)"`))?.[1];
-  if (tool === "news") found.article ??= first("id");
+  if (tool === "news") {
+    const ids = [...JSON.stringify(payload).matchAll(/"id":"([^"]+)"/g)].map((match) => match[1] as string);
+    found.jin10Article ??= ids.find((id) => id.startsWith("jin10:news:"));
+    found.article ??= ids.find((id) => !id.startsWith("jin10:"));
+  }
 }
