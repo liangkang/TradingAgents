@@ -1,6 +1,9 @@
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AkshareBridge } from "../../src/data/akshare/bridge.ts";
 import type { CodeNames } from "../../src/data/akshare/names.ts";
 import { news } from "../../src/data/akshare/news.ts";
@@ -89,6 +92,19 @@ describe("Jin10's MCP client", () => {
   test("server-sent events or plain JSON", () => {
     expect(eventData('event: message\ndata: {"a":1}\n\n')).toBe('{"a":1}');
     expect(eventData('{"a":1}')).toBe('{"a":1}');
+  });
+
+  test("the token from credentials.json, only when the file is the user's alone", () => {
+    const home = mkdtempSync(join(tmpdir(), "jin10-"));
+    const path = join(home, "credentials.json");
+    writeFileSync(path, JSON.stringify({ openai: "sk-other", jin10: " sk-jin10 " }), { mode: 0o600 });
+    expect(jin10Token({ TRADINGAGENTS_HOME: home })).toBe("sk-jin10");
+    chmodSync(path, 0o644);
+    expect(jin10Token({ TRADINGAGENTS_HOME: home })).toBeUndefined();
+    writeFileSync(join(home, "credentials.json"), JSON.stringify({ openai: "sk-other" }), { mode: 0o600 });
+    chmodSync(path, 0o600);
+    expect(jin10Token({ TRADINGAGENTS_HOME: home })).toBeUndefined();
+    rmSync(home, { recursive: true });
   });
 
   test("the token from the environment, off when set empty or off", () => {

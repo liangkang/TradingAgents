@@ -45,7 +45,7 @@ export function globalQuotesTool(extras: ChinaExtras | undefined) {
       if (!world) {
         throw new DataError(
           "not_configured",
-          `Jin10 is off: set ${JIN10_TOKEN_ENV}, or put the token in ~/.tauric/tradingagents/jin10-token`,
+          `Jin10 is off: set ${JIN10_TOKEN_ENV}, or put the token as "jin10" in ~/.tauric/tradingagents/credentials.json`,
           { source: "jin10" },
         );
       }

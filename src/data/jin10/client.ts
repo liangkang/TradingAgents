@@ -9,19 +9,20 @@
  * Jin10 allows each user 1,500 calls a day of each tool (Beijing days). Its refusal past that is a quota
  * error until Beijing's next midnight; the calls made are counted here too, to say how many remain.
  *
- * The token: `TRADINGAGENTS_JIN10_TOKEN`, else the file `jin10-token` in the configuration directory
- * (`~/.tauric/tradingagents/`). Without either, Jin10 is off and nothing asks it.
+ * The token: `TRADINGAGENTS_JIN10_TOKEN`, else the `jin10` field of credentials.json in the configuration
+ * directory (`~/.tauric/tradingagents/`), beside the other keys; read only when the file is the user's own
+ * and not open to others, as the app reads its keys. Without either, Jin10 is off and nothing asks it.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
 import { envName } from "../../config/env.js";
-import { homeDir } from "../../config/paths.js";
+import { resolvePaths } from "../../config/paths.js";
 import { marketDay } from "../../contracts/market.js";
 import { DataError } from "../errors.js";
 
 export const JIN10 = "jin10";
 export const JIN10_TOKEN_ENV = envName("JIN10_TOKEN");
-export const JIN10_TOKEN_FILE = "jin10-token";
+/** The field of credentials.json that keeps the token. */
+export const JIN10_CREDENTIAL = "jin10";
 const URL_DEFAULT = "https://mcp.jin10.com/mcp";
 const PROTOCOL = "2025-11-25";
 /** Each tool's calls a day (Beijing), as Jin10 allows. */
@@ -37,12 +38,18 @@ export type Jin10Client = {
   left(tool: string): number;
 };
 
-/** The token, from the environment or the configuration directory's file; none when neither has one. */
+/** The token, from the environment or credentials.json; none when neither has one. */
 export function jin10Token(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const given = env[JIN10_TOKEN_ENV]?.trim();
   if (given !== undefined) return given && given !== "off" ? given : undefined;
   try {
-    return readFileSync(join(homeDir(env), JIN10_TOKEN_FILE), "utf8").trim() || undefined;
+    const path = resolvePaths(env).credentials;
+    const stat = statSync(path);
+    // Not the user's own, or open to others: not used, as the app's keys are not (src/store/private-file.ts).
+    if (process.platform !== "win32" && (stat.uid !== process.getuid?.() || stat.mode & 0o077))
+      return undefined;
+    const stored = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)[JIN10_CREDENTIAL];
+    return typeof stored === "string" && stored.trim() ? stored.trim() : undefined;
   } catch {
     return undefined;
   }
@@ -93,7 +100,7 @@ export function jin10Client(options: {
     if (response.status === 401 || response.status === 403) {
       throw new DataError(
         "rejected",
-        `Jin10 refused the token (${response.status}): check ${JIN10_TOKEN_ENV} or the ${JIN10_TOKEN_FILE} file`,
+        `Jin10 refused the token (${response.status}): check ${JIN10_TOKEN_ENV} or the ${JIN10_CREDENTIAL} key in credentials.json`,
         { source: JIN10, status: response.status, retry: "never" },
       );
     }
