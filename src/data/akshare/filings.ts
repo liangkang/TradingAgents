@@ -9,12 +9,24 @@
  *
  * cninfo is searched by date range, whole: one call reads every announcement in the range. A list reads a
  * year back from its cursor (or from today), ten years when categories are asked for (they are few), and
- * pages older from where it stopped. The text is not read here (filing_section): its link opens it.
+ * pages older from where it stopped.
+ *
+ * An announcement's text (filing_section) is read from cninfo's PDF (src/data/akshare/filing-text.ts): the
+ * whole, or a periodic report's part an SEC section stands for. Its PDF is filed under its day, which this
+ * module knows from the lists it has read; one not listed yet is looked for in the company's last year and
+ * its periodic reports of ten years.
  */
 import { marketDay } from "../../contracts/market.js";
 import type { Filings } from "../capabilities.js";
 import { DataError } from "../errors.js";
 import { type AkshareBridge, records } from "./bridge.js";
+import {
+  type AnnouncementSection,
+  announcementText,
+  noSection,
+  readable,
+  sectionText,
+} from "./filing-text.js";
 import { type Listing, listingOf, SOURCE } from "./listing.js";
 import type { CodeNames } from "./names.js";
 import { describe } from "./prices.js";
@@ -69,8 +81,14 @@ type FilingList = Awaited<ReturnType<Filings["list"]>>["data"];
 /** An announcement as listed: a filing, with its title (the filings overlay shows it). */
 export type Announced = FilingList["data"][number] & { title: string };
 
+/** The periodic reports' categories, searched for an announcement not yet listed. */
+const PERIODIC: readonly CninfoCategory[] = ["年报", "半年报", "一季报", "三季报"];
+
 export function filings(bridge: AkshareBridge, names: CodeNames, now: () => Date) {
   const searches = shared<Announcement[]>(KEEP_MS, () => now().getTime());
+  const reader = announcementText(bridge, now);
+  /** Every announcement listed so far, by id: its day files its PDF. */
+  const known = new Map<string, Announcement>();
 
   /** Every announcement of one category (or all) in a range of days, newest first. */
   const search = (listing: Listing, category: string, from: string, to: string, signal?: AbortSignal) =>
@@ -87,9 +105,35 @@ export function filings(bridge: AkshareBridge, names: CodeNames, now: () => Date
               end_date: to.replaceAll("-", ""),
             }),
           ).flatMap(announcement),
-        ),
+        ).map((one) => {
+          known.set(one.id, one);
+          return one;
+        }),
       signal,
     );
+
+  /** An announcement by its id: listed already, or found in the last year or the periodic reports. */
+  async function find(listing: Listing, id: string, signal?: AbortSignal): Promise<Announcement> {
+    const today = marketDay(now());
+    const tries = [
+      () => search(listing, "", daysBefore(today, SPAN_DAYS.all), today, signal),
+      ...PERIODIC.map(
+        (category) => () => search(listing, category, daysBefore(today, SPAN_DAYS.categories), today, signal),
+      ),
+    ];
+    for (const read of tries) {
+      const hit = known.get(id);
+      if (hit) return hit;
+      await read();
+    }
+    const hit = known.get(id);
+    if (hit) return hit;
+    throw new DataError(
+      "invalid",
+      `${id} is not an announcement of ${listing.key} found here: list it with filings (its forms, and after to page back), then read it by the accession listed`,
+      { source: SOURCE, retry: "change_request" },
+    );
+  }
 
   return {
     async list(
@@ -154,14 +198,58 @@ export function filings(bridge: AkshareBridge, names: CodeNames, now: () => Date
       };
     },
 
-    /** The text of a section is not read for A-shares (yet): the list's link opens the announcement. */
-    async section(target: { symbol: string }): Promise<never> {
+    /**
+     * An announcement's text: the whole (`full`), or a periodic report's part. Read whole as one page; the
+     * filing_section tool shows it part by part.
+     */
+    async section(
+      target: { symbol: string; accession: string; section: string },
+      _query: { after?: string },
+      call?: { signal?: AbortSignal },
+    ) {
       const listing = listingOf(target.symbol);
-      throw new DataError(
-        "invalid",
-        `the text of ${listing.key}'s announcements is not served here; open the link the filings list gives`,
-        { source: SOURCE, retry: "change_request" },
-      );
+      if (!/^\d{5,15}$/.test(target.accession)) {
+        throw new DataError(
+          "invalid",
+          `${target.accession} is not a cninfo announcement id: give the accession filings lists for ${listing.key}`,
+          { source: SOURCE, retry: "change_request" },
+        );
+      }
+      const section = target.section as AnnouncementSection;
+      if (section === "market_risk") {
+        throw new DataError(
+          "invalid",
+          "an A-share report has no market risk part of its own: read risk_factors, or section full",
+          { source: SOURCE, retry: "change_request" },
+        );
+      }
+      const one = await find(listing, target.accession, call?.signal);
+      if (one.day > marketDay(now())) {
+        throw new DataError("invalid", `${one.title} was published on ${one.day}, after the as-of day`, {
+          source: SOURCE,
+          retry: "never",
+        });
+      }
+      const whole = await reader.text(one.day, one.id, call?.signal);
+      if (!whole.trim() || !readable(whole)) {
+        throw new DataError(
+          "unsupported",
+          `${one.title}: its PDF's text cannot be read here (${whole.trim() ? "its fonts carry no map to characters" : "it is scanned images"}); its link opens it`,
+          { source: SOURCE },
+        );
+      }
+      const content = sectionText(whole, section);
+      if (!content) throw noSection(section, one.title);
+      return {
+        form: periodicReport(one.title)?.form ?? ANNOUNCEMENT,
+        accession: one.id,
+        accepted_at: one.day,
+        section,
+        state: "available",
+        content,
+        chars: content.length,
+        next_cursor: null,
+      };
     },
   };
 }
@@ -169,7 +257,7 @@ export function filings(bridge: AkshareBridge, names: CodeNames, now: () => Date
 /** What a reader of an A-share filings list must know (the filings overlay says it). */
 export function filingNotes(forms: readonly string[] | undefined): string[] {
   const notes = [
-    "Announcements from cninfo (巨潮资讯), dated by the day cninfo lists them. The links open each announcement; its text is not read here.",
+    "Announcements from cninfo (巨潮资讯), dated by the day cninfo lists them. filing_section reads one's text by its accession: section full for the whole, or for a periodic report mdna (管理层讨论与分析), business, risk_factors or financial_statements.",
   ];
   if (!forms?.length) {
     notes.push(

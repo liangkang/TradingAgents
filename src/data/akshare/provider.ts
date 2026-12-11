@@ -104,7 +104,7 @@ export function akshareProvider(
       },
       filings: {
         list: (symbol, query, call?) => filing.list(symbol, query, call),
-        section: (target) => filing.section(target),
+        section: (target, query, call?) => filing.section(target, query, call),
       },
       profiles: {
         profile: (symbol, call?) => company.profile(symbol, call),

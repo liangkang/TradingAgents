@@ -80,13 +80,13 @@
 
 - [ ] 港股与 A/H 股：港股行情和财务，以及同一公司 A 股、H 股的价格和溢价对比。
 - [ ] ETF：行情、份额变化和跟踪指数。
-- [ ] 公告正文：读公告的全文，目前 filings 只给公告列表和链接。
+- [x] 公告正文（2026-12-11 完成）：上游的 `filing_section` 工具也能读 A 股公告。accession 填 filings 列出的巨潮公告 id；section 填 `full` 读全文，定期报告还可读 `mdna`（管理层讨论与分析）、`business`（公司业务概要，或管理层讨论与分析的前两部分）、`risk_factors`（可能面对的风险）、`financial_statements`（财务报告/季度财务报表）。实现：Python 子进程下载巨潮 PDF（`static.cninfo.com.cn/finalpage/<日期>/<id>.PDF`，日期从 filings 读过的列表里查，没查到就搜公司近一年公告和十年定期报告）并用 pypdf 逐页抽文字（年报约 150 页、16 秒）；TS 侧去掉每页重复的页眉页脚和页码，把 PDF 折行的句子接回去，表格保留逐行；正文缓存 6 小时。字体没有字符映射的 PDF（部分 H 股公告）抽出来是乱码，会检测出来并说明读不了，不把乱码给模型。需要在 akshare 的 Python 里装 pypdf（`pip install akshare pypdf`）。
 - [x] 财经快讯（2026-12-10 完成）：news 不带股票时合并财联社电报与华尔街见闻 A 股快讯，可用 `after` 往回翻页，回测时按 as-of 时间取。华尔街见闻至少保留 90 天，2026-06-01 已取不到。实测时的候选来源：
   - 华尔街见闻快讯：akshare 没有函数，但公开接口 `api-one-wscn.awtmt.com/apiv1/content/lives?channel=a-stock-channel` 不登录即返回 200，每条有时间戳、重要性和关联股票，按 cursor 翻页，有 A 股、全球等频道。要自己写请求；回测时只取不晚于 as-of 日的条目。
   - 财联社等：akshare 已有 `stock_news_global_cls`，以及东方财富、新浪、富途、同花顺的全球快讯函数（`stock_news_global_em` / `_sina` / `_futu` / `_ths`），接入时和华尔街见闻比一比再定。
   - 金十快讯：akshare 没有函数，网页接口要带 app-id 请求头，不绕过去接。2026-12-11 改走金十官方 MCP（见"金十数据"一节），已并入。
 - [x] 财经日历（2026-12-10 完成，`economic_calendar` 工具）：直接请求华尔街见闻的日历接口（akshare 的 `macro_calendar_ws` 一次只取一天，且按本机时区换算），一次取一段日期，每条有时间、地区、事件、重要性（1–4）、今值、预期、前值和编辑写的前瞻。预期值标明是机构预测；回测时 as-of 之后公布的今值不显示。接口较慢，一周 7–25 秒。
-- [ ] 海外宏观（金十数据中心）：akshare 有大量函数走金十数据中心，如美国非农、CPI、EIA 原油（`macro_usa_crude_production`，实测 1.6 秒）、美联储决议、CFTC 持仓、黄金/白银 ETF 持仓，以及外汇和指数的多空情绪（`fx_sentiment_js`，0.7 秒）。可补进 macro_series，目前它只有中国序列。
+- [ ] 海外宏观（暂缓，2026-12-11 实测）：原计划用 akshare 里金十数据中心的函数，但 akshare 1.20.74 已删掉其中绝大部分（美国只剩 `macro_usa_cpi_yoy`、`macro_usa_crude_production`，CFTC 函数也没了），剩下的英、日、德、瑞、加、澳序列走东方财富数据中心，每个要 23–55 秒，常常 80 秒超时；金十的 EIA 原油产量停在 2026-10-30。Tauric 已有美国（非农、CPI、联邦基金利率等）和 ECB 利率，缺欧元区 CPI、日本、英国、德国。华尔街见闻财经日历（`economic_calendar`）已能看到各国近期公布值、预期值和前值。等找到更好的源再做。
 
 社区情绪数据。所有结果都要标明"社区讨论，非事实数据"，模型不能只凭它下结论。调研见 `docs/research/xiaohongshu-xueqiu-github.md`。
 

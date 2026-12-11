@@ -39,7 +39,7 @@ export function reportChinaData(bridge: AkshareBridge, report: (text: string) =>
   void bridge.ready().then((state) => {
     if (state.kind === "missing" || state.kind === "failed") {
       report(
-        `China market data is off: ${state.reason}. Install it with \`pip install akshare\`, or set ${PYTHON_ENV} to a Python that has it.`,
+        `China market data is off: ${state.reason}. Install it with \`pip install akshare pypdf\`, or set ${PYTHON_ENV} to a Python that has it.`,
       );
     }
   });

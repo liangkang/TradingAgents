@@ -120,7 +120,7 @@ export const DESCRIPTION_PATCHES: Readonly<Record<string, readonly (readonly [st
   filing_section: [
     [
       "The text of one section of an SEC filing (accession and section as filings lists them), part by part.",
-      "The text of one section of a US-listed company's SEC filing (accession and section as filings lists them), part by part. An A-share announcement's text is not served here: its link in filings opens it.",
+      "The text of one section of a filing, part by part: a US-listed company's SEC filing (accession and section as filings lists them), or an A-share's announcement from cninfo (its accession as filings lists it; section full for the whole announcement, or for a periodic report mdna for 管理层讨论与分析, business, risk_factors for the risks it says it faces, financial_statements for 财务报告).",
     ],
   ],
 };
@@ -141,6 +141,7 @@ function overlaid(capability: Capability, tool: Tool, data: Capabilities): [Capa
   const described = describedAgain(tool);
   if (tool.name === "statements") return [capability, statementsAgain(described)];
   if (tool.name === "filings") return [capability, filingsAgain(described, data)];
+  if (tool.name === "filing_section") return [capability, filingSectionAgain(described)];
   if (tool.name === "profile") return [capability, profileAgain(described, data)];
   if (tool.name === "ownership") return [capability, ownershipAgain(described, data)];
   if (tool.name === "price_history") return [capability, priceHistoryAgain(described)];
@@ -168,6 +169,53 @@ function describedAgain(tool: Tool): Tool {
   // A patch whose text upstream changed is left out here; the overlay's test fails for it.
   const description = patches.reduce((text, [from, to]) => text.replace(from, to), tool.description);
   return { ...tool, description };
+}
+
+/**
+ * The filing_section tool reading an A-share's announcements too: their accession is cninfo's id (digits),
+ * and `full` reads the whole of one. A US filing keeps upstream's accession and sections.
+ */
+function filingSectionAgain(tool: Tool): Tool {
+  if (tool.kind === "control" || !(tool.input instanceof z.ZodObject)) return tool;
+  const shape = tool.input.shape as Record<string, z.ZodType>;
+  const sec = shape.accession;
+  const sections = shape.section as z.ZodEnum | undefined;
+  if (!sec || !sections) return tool;
+  const input = z
+    .object({
+      ...shape,
+      accession: z
+        .union([sec, z.string().regex(/^\d{5,15}$/)])
+        .describe(
+          "The accession filings lists: an SEC accession (0000320193-26-000026), or for an A-share cninfo's id",
+        ),
+      section: z
+        .enum(["full", ...(sections.options as string[])] as [string, ...string[]])
+        .describe(
+          "A section filings lists; for an A-share announcement, full (the whole) or a periodic report's mdna, business, risk_factors or financial_statements",
+        ),
+    })
+    .strict();
+  const run = tool.run;
+  return {
+    ...tool,
+    input,
+    async run(given, context) {
+      const { symbol, accession, section } = given as { symbol: string; accession: string; section: string };
+      const china = chinaInstrument(symbol) !== undefined;
+      if (!china && (section === "full" || !/^\d{10}-\d{2}-\d{6}$/.test(accession))) {
+        throw new DataError(
+          "invalid",
+          "full and cninfo ids are for A-shares; an SEC filing is read by its accession and a section",
+          {
+            source: "filing_section",
+            retry: "change_request",
+          },
+        );
+      }
+      return run(given, context);
+    },
+  } as Tool;
 }
 
 /** The news tool taking two-character queries: a search in Chinese is often one word (黄金, 原油). */

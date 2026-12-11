@@ -24,7 +24,7 @@ type Check = {
   /** A refusal this kind is the right answer (what A-shares do not have). */
   refused?: string;
 };
-type Found = { article?: string | undefined; jin10Article?: string | undefined };
+type Found = { article?: string | undefined; jin10Article?: string | undefined; annual?: string | undefined };
 
 const STOCK = "600519";
 const CHECKS: Check[] = [
@@ -61,6 +61,19 @@ const CHECKS: Check[] = [
     input: { symbol: STOCK, statement: "cash_flow", periods: 2 },
   },
   { label: "filings", tool: "filings", input: { symbol: STOCK, limit: 5 } },
+  { label: "filings annual", tool: "filings", input: { symbol: STOCK, forms: ["年报"], limit: 3 } },
+  {
+    label: "filing_section annual mdna",
+    tool: "filing_section",
+    input: (found) =>
+      found.annual ? { symbol: STOCK, accession: found.annual, section: "mdna" } : undefined,
+  },
+  {
+    label: "filing_section annual risk_factors",
+    tool: "filing_section",
+    input: (found) =>
+      found.annual ? { symbol: STOCK, accession: found.annual, section: "risk_factors" } : undefined,
+  },
   { label: "news by stock", tool: "news", input: { symbol: STOCK } },
   { label: "news market", tool: "news", input: {} },
   { label: "news market a week back", tool: "news", input: { until: weekAgo() } },
@@ -222,6 +235,11 @@ function weekAgo(): string {
 
 /** What later checks read: an article's id, and a Jin10 article's. */
 function remember(tool: string, payload: unknown) {
+  if (tool === "filings") {
+    const listed = (payload as { announcements?: { title: string; form: string; accession: string }[] })
+      .announcements;
+    found.annual ??= listed?.find((one) => one.form === "年报" && !/摘要|英文/.test(one.title))?.accession;
+  }
   if (tool === "news") {
     const ids = [...JSON.stringify(payload).matchAll(/"id":"([^"]+)"/g)].map((match) => match[1] as string);
     found.jin10Article ??= ids.find((id) => id.startsWith("jin10:news:"));

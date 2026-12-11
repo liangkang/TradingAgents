@@ -6,7 +6,8 @@
 #   scripts/dev/cn.sh --model deepseek/deepseek-pro   any of the app's flags
 #
 # Python: TRADINGAGENTS_PYTHON if set, else ~/.venvs/tradingagents-akshare/bin/python if it exists, else
-# python3. It must have akshare (pip install akshare). The app starts it in the background and reaches
+# python3. It must have akshare, and pypdf to read announcements' text (pip install akshare pypdf). The app
+# starts it in the background and reaches
 # China's sites directly; set TRADINGAGENTS_AKSHARE_PROXY=keep to send akshare through your proxy too.
 # For a proxy on the model's requests only (OpenAI from China), set TRADINGAGENTS_MODEL_PROXY, such as
 # http://127.0.0.1:8118; the terminal then needs no global HTTPS_PROXY.
@@ -32,7 +33,7 @@ if version="$("$TRADINGAGENTS_PYTHON" -I -c 'import akshare; print(akshare.__ver
   echo "China market data: akshare $version ($TRADINGAGENTS_PYTHON)" >&2
 else
   echo "China market data is off: no akshare in $TRADINGAGENTS_PYTHON." >&2
-  echo "  Install it:  uv venv ~/.venvs/tradingagents-akshare && uv pip install -p ~/.venvs/tradingagents-akshare akshare" >&2
+  echo "  Install it:  uv venv ~/.venvs/tradingagents-akshare && uv pip install -p ~/.venvs/tradingagents-akshare akshare pypdf" >&2
   echo "  Or set TRADINGAGENTS_PYTHON to a Python that has it. Starting without it." >&2
 fi
 if [[ -n "${TRADINGAGENTS_JIN10_TOKEN:-}" ]] || grep -q '"jin10"' "$HOME/.tauric/tradingagents/credentials.json" 2>/dev/null; then

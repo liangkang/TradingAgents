@@ -76,10 +76,12 @@ export const ALLOWED_FUNCTIONS = [
   "index_analysis_daily_sw",
   "stock_industry_clf_hist_sw",
   // The fork's own requests, not akshare's (EXTRAS in the script): Wallstreetcn's flash news and economic
-  // calendar, Shenwan's industry names. They go out as akshare's do, from the Python child.
+  // calendar, Shenwan's industry names, an announcement's text from cninfo's PDF (with pypdf). They go out
+  // as akshare's do, from the Python child.
   "wscn_lives",
   "wscn_calendar",
   "sw_industry_names",
+  "cninfo_pdf_pages",
 ] as const;
 
 export type AllowedFunction = (typeof ALLOWED_FUNCTIONS)[number];
@@ -104,6 +106,9 @@ export const SLOW_FUNCTIONS: Partial<Record<AllowedFunction, number>> = {
   // Shenwan's classification of every A-share since 2014 and its code table: a few seconds each.
   stock_industry_clf_hist_sw: 60_000,
   sw_industry_names: 60_000,
+  // An announcement's PDF read page by page: an annual report (150 pages) about 16 seconds (2026-12-11),
+  // a long one longer.
+  cninfo_pdf_pages: 240_000,
 };
 
 /** Worker threads: calls run in parallel up to this, so Eastmoney's limits are not tripped. */
@@ -227,7 +232,29 @@ def sw_industry_names():
     reply.raise_for_status()
     return pandas.read_excel(io.BytesIO(reply.content), dtype={"行业代码": "str"})
 
-EXTRAS = {"wscn_lives": wscn_lives, "wscn_calendar": wscn_calendar, "sw_industry_names": sw_industry_names}
+def cninfo_pdf_pages(day, announcement_id):
+    import io, re, requests
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)) or not re.fullmatch(r"\d{5,15}", str(announcement_id)):
+        raise ValueError("an announcement is its day (YYYY-MM-DD) and cninfo's id")
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        raise RuntimeError("reading announcements needs pypdf beside akshare: pip install pypdf")
+    url = "http://static.cninfo.com.cn/finalpage/" + str(day) + "/" + str(announcement_id) + ".PDF"
+    try:
+        reply = requests.get(url, timeout=90)
+    except requests.exceptions.Timeout:
+        # cninfo's file server is slow at times: once more before giving up.
+        reply = requests.get(url, timeout=90)
+    if reply.status_code == 404:
+        raise LookupError("cninfo has no PDF for announcement " + str(announcement_id) + " of " + str(day))
+    reply.raise_for_status()
+    reader = PdfReader(io.BytesIO(reply.content))
+    return {"columns": ["page", "text"],
+            "rows": [[number + 1, page.extract_text() or ""] for number, page in enumerate(reader.pages)]}
+
+EXTRAS = {"wscn_lives": wscn_lives, "wscn_calendar": wscn_calendar, "sw_industry_names": sw_industry_names,
+          "cninfo_pdf_pages": cninfo_pdf_pages}
 
 allowed = set(json.loads(sys.argv[1]))
 write({"ready": True, "version": getattr(akshare, "__version__", None)})
