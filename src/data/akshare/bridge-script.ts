@@ -74,6 +74,10 @@ export const ALLOWED_FUNCTIONS = [
   "stock_board_industry_summary_ths",
   "bond_china_yield",
   "index_analysis_daily_sw",
+  // China's ETFs: Sina's list with quotes, Eastmoney's fund overview, the exchanges' share tables.
+  "fund_etf_category_sina",
+  "fund_overview_em",
+  "fund_etf_scale_szse",
   "stock_industry_clf_hist_sw",
   // The fork's own requests, not akshare's (EXTRAS in the script): Wallstreetcn's flash news and economic
   // calendar, Shenwan's industry names, an announcement's text from cninfo's PDF (with pypdf). They go out
@@ -82,6 +86,9 @@ export const ALLOWED_FUNCTIONS = [
   "wscn_calendar",
   "sw_industry_names",
   "cninfo_pdf_pages",
+  // akshare's fund_etf_scale_sse, with a day the SSE did not publish (a weekend, a holiday, today before
+  // its table is out) an empty table, not a KeyError.
+  "etf_scale_sse",
 ] as const;
 
 export type AllowedFunction = (typeof ALLOWED_FUNCTIONS)[number];
@@ -100,6 +107,8 @@ export const SLOW_FUNCTIONS: Partial<Record<AllowedFunction, number>> = {
   stock_value_em: 60_000,
   // The LPR's history since 1991, four pages: about 13 seconds.
   interest_rate_lpr_em: 60_000,
+  // Eastmoney's fund overview page: 5 to 7 seconds, at times much longer.
+  fund_overview_em: 60_000,
   stock_fund_flow_concept_ths: 60_000,
   // A week of Wallstreetcn's calendar, every region's: 7 to 25 seconds (2026-12-10), the site is slow.
   wscn_calendar: 120_000,
@@ -253,8 +262,15 @@ def cninfo_pdf_pages(day, announcement_id):
     return {"columns": ["page", "text"],
             "rows": [[number + 1, page.extract_text() or ""] for number, page in enumerate(reader.pages)]}
 
+def etf_scale_sse(date):
+    import pandas
+    try:
+        return akshare.fund_etf_scale_sse(date=date)
+    except KeyError:
+        return pandas.DataFrame(columns=["基金代码", "基金简称", "统计日期", "基金份额"])
+
 EXTRAS = {"wscn_lives": wscn_lives, "wscn_calendar": wscn_calendar, "sw_industry_names": sw_industry_names,
-          "cninfo_pdf_pages": cninfo_pdf_pages}
+          "cninfo_pdf_pages": cninfo_pdf_pages, "etf_scale_sse": etf_scale_sse}
 
 allowed = set(json.loads(sys.argv[1]))
 write({"ready": True, "version": getattr(akshare, "__version__", None)})

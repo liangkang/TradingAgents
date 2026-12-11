@@ -45,9 +45,16 @@ describe("chinaInstrument", () => {
   });
 
   test("codes on A-share venues that are not A-share stocks are refused, not guessed", () => {
-    for (const key of ["900901", "200002", "510300", "159915", "830799", "XSHE:600519", "XSHG:000001"]) {
+    for (const key of ["900901", "200002", "830799", "XSHE:600519", "XSHG:000001", "XSHE:510300"]) {
       expect(kindOf(() => chinaInstrument(key))).toBe("invalid");
     }
+  });
+
+  test("an ETF's code is a fund on its exchange: 5xxxxx in Shanghai, 159xxx in Shenzhen", () => {
+    expect(chinaInstrument("510300")).toMatchObject({ kind: "fund", venue: "XSHG", key: "XSHG:510300" });
+    expect(chinaInstrument("159915.SZ")).toMatchObject({ kind: "fund", venue: "XSHE", key: "XSHE:159915" });
+    expect(chinaInstrument("XSHG:588000")).toMatchObject({ kind: "fund", code: "588000" });
+    expect(sinaSymbol(priced("159915"))).toBe("sz159915");
   });
 
   test("an index code on its venue points to the series", () => {

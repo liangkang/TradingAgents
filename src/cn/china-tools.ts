@@ -17,7 +17,7 @@ import { amount, isoDate, oneLine, provenanceOf, roomIn, shownOf, symbol } from 
 import { calendarTool } from "./calendar-tool.js";
 import { flowsTool } from "./flows-tool.js";
 import { globalQuotesTool } from "./global-quotes-tool.js";
-import { ANSWER, type Answer, aShare, needed } from "./tool-parts.js";
+import { ANSWER, type Answer, aShare, etfOf, needed } from "./tool-parts.js";
 
 /** The China tools' names, which agents may name. */
 export const CHINA_TOOL_NAMES = [
@@ -48,18 +48,33 @@ function fundamentalsTool(extras: ChinaExtras | undefined) {
       "earnings_notices: the company's earnings previews (业绩预告) and flash reports (业绩快报) for the periods " +
       "around now, before their reports. valuation: P/E (TTM and static), P/B and P/S against their own history " +
       "(percentiles over 3 and 5 years) and the industry's static P/E. industry: its Shenwan industry (申万行业, " +
-      "levels 1 to 3), earlier classifications, and the other stocks of its level-3 industry (its peers, for comps).",
+      "levels 1 to 3), earlier classifications, and the other stocks of its level-3 industry (its peers, for comps). " +
+      "etf (for an ETF, 场内基金: codes 51, 56, 58 in Shanghai, 159 in Shenzhen): the index it tracks, its benchmark, " +
+      "size, manager and fees, and its shares outstanding (份额) with their change over a week, a month and a quarter " +
+      "(Shanghai's; Shenzhen's today's only). An ETF's quote and daily bars are quote's and price_history's.",
     kind: "data",
     parallelSafe: true,
     input: z.object({
       symbol,
-      view: z.enum(["segments", "earnings_notices", "valuation", "industry"]),
+      view: z.enum(["segments", "earnings_notices", "valuation", "industry", "etf"]),
       period: isoDate
         .optional()
         .describe("segments: the report period's end, such as 2026-06-30 (the latest announced by default)"),
     }),
     output: ANSWER,
     async run({ symbol: given, view, period }, { signal }) {
+      if (view === "etf") {
+        const fund = etfOf(given);
+        const data = await needed(extras).etfs.facts(fund, signal);
+        return {
+          payload: { symbol: fund.key, view, data: data as unknown as Record<string, unknown> },
+          provenance: provenanceOf(
+            { source: "akshare", after: [], notes: FUNDAMENTALS_NOTES.etf ?? [] },
+            { subject: fund.key },
+          ),
+          summary: `ETF facts of ${fund.key}`,
+        };
+      }
       const key = aShare(given);
       const source = needed(extras).fundamentals;
       const data =
@@ -102,6 +117,9 @@ const FUNDAMENTALS_NOTES: Readonly<Record<string, string[]>> = {
   ],
   industry: [
     "Shenwan's industry classification (申万行业分类, 2021 standard: 31 level-1, 134 level-2, 346 level-3 industries), from Shenwan Hongyuan's tables: the one in force on the as-of day. Peers are the other stocks of the same level-3 industry, by code; an old-standard code (before 2021) has no name.",
+  ],
+  etf: [
+    "An ETF's facts from Eastmoney's fund overview (sizes as of the date it gives); shares outstanding (份额) from the exchange's own table: Shanghai's by day, so their change shows creations and redemptions (money flowing in or out); Shenzhen's is today's only.",
   ],
   valuation: [
     "Eastmoney's daily valuation since 2018. A percentile is the share of days in the span at or below today's value. The industry's P/E is cninfo's static P/E for the industry cninfo's profile names the company under.",
@@ -151,6 +169,25 @@ function fundamentalsLines(answer: Answer): string[] {
       ...flashes.map(
         (one) =>
           `flash report for ${one.period_end}, announced ${one.announced}: revenue ${amount(one.revenue_cny as number | null)} CNY (${one.revenue_growth_percent ?? "?"}% on a year earlier), net profit ${amount(one.net_profit_cny as number | null)} CNY (${one.net_profit_growth_percent ?? "?"}%), EPS ${one.eps ?? "?"}, ROE ${one.roe_percent ?? "?"}%`,
+      ),
+    ];
+  }
+  if (answer.view === "etf") {
+    const shares = (data.shares ?? {}) as Record<string, unknown>;
+    const changes = (shares.changes ?? []) as Record<string, unknown>[];
+    return [
+      `${answer.symbol} ${data.name ?? ""}: ETF tracking ${data.tracks ?? "?"} (${data.type ?? "?"}), as of ${data.as_of}`.replace(
+        "  ",
+        " ",
+      ),
+      ...(data.overview ? [String(data.overview)] : []),
+      `full name ${data.full_name ?? "?"}; manager ${data.manager ?? "?"} (fund managers ${data.fund_managers ?? "?"}), custodian ${data.custodian ?? "?"}`,
+      `benchmark ${data.benchmark ?? "?"}; founded ${data.founded ?? "?"}; net assets ${data.net_assets ?? "?"}; shares ${data.shares_reported ?? "?"}`,
+      `fees: management ${data.management_fee ?? "?"}, custody ${data.custody_fee ?? "?"}; distributions ${data.distributions ?? "none stated"}`,
+      `shares outstanding (${shares.exchange}${shares.date ? `, ${shares.date}` : ""}): ${typeof shares.shares === "number" ? `${shares.shares} (${(shares.shares / 1e8).toFixed(2)}亿份)` : "not known"}${shares.note ? ` (${shares.note})` : ""}`,
+      ...changes.map(
+        (one) =>
+          `  over ${one.days} days (from ${one.from ?? "?"}): ${one.change_percent === null ? "not known" : `${(one.change_percent as number) > 0 ? "+" : ""}${one.change_percent}%`}`,
       ),
     ];
   }

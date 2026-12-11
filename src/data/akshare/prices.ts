@@ -7,7 +7,8 @@
  * - daily bars: Eastmoney, then Sina, then Tencent (an index: Eastmoney, then its whole history from
  *   Tencent, then Sina);
  * - a quote: Eastmoney's order book, then Tencent's snapshot of the whole market (kept a minute, since it
- *   takes about 20 seconds), then the last daily bar as the last close.
+ *   takes about 20 seconds), then the last daily bar as the last close;
+ * - an ETF: Sina's list of every ETF for its quote, Sina's then Tencent's daily bars, as traded.
  *
  * The same bars asked for again within minutes are not fetched again (shared.ts), and an index's whole
  * history is kept a while, whatever window is asked of it.
@@ -21,7 +22,8 @@ import type { DailyBar, DailyBars, Instrument, Quote } from "../capabilities.js"
 import { DataError } from "../errors.js";
 import { type AkshareBridge, records } from "./bridge.js";
 import { isTradingDay } from "./calendar.js";
-import { type IndexSeries, type Listing, priced, SOURCE, sinaSymbol } from "./listing.js";
+import { etfName, type etfs } from "./etfs.js";
+import { type Fund, type IndexSeries, type Listing, priced, SOURCE, sinaSymbol } from "./listing.js";
 import type { CodeNames } from "./names.js";
 import { requested } from "./request.js";
 import { type Shared, shared } from "./shared.js";
@@ -61,15 +63,26 @@ export type Prices = {
   quote(key: string, signal?: AbortSignal): Promise<Quote>;
 };
 
-export function prices(bridge: AkshareBridge, names: CodeNames, now: () => Date): Prices {
+export function prices(
+  bridge: AkshareBridge,
+  names: CodeNames,
+  now: () => Date,
+  funds?: ReturnType<typeof etfs>,
+): Prices {
   const snapshot = tencentSnapshot(bridge);
   const clockMs = () => now().getTime();
   const kept: Kept = { window: shared(BARS_MS, clockMs), history: shared(HISTORY_MS, clockMs) };
 
   const daily: Prices["daily"] = async (key, window, signal) => {
     const instrument = priced(key);
-    const adjust = instrument.kind === "index" ? "none" : (window.adjust ?? requested().adjust ?? "forward");
-    const rows = await dailyRows(bridge, kept, instrument, window, adjust, signal);
+    // An index has no adjustment, and the sites adjust no ETF: both as traded.
+    const adjust =
+      instrument.kind === "listing" ? (window.adjust ?? requested().adjust ?? "forward") : "none";
+    const [rows] = await Promise.all([
+      dailyRows(bridge, kept, instrument, window, adjust, signal),
+      // An ETF's name is on Sina's list, read alongside.
+      instrument.kind === "fund" ? funds?.name(instrument, signal) : undefined,
+    ]);
     const clock = now();
     const today = marketDay(clock);
     const closed = minutesInBeijing(clock) >= CLOSE_MINUTES;
@@ -121,18 +134,34 @@ export function prices(bridge: AkshareBridge, names: CodeNames, now: () => Date)
     }
     const listing = instrument;
     const described = describe(listing, names);
+    const lastOf = async () =>
+      lastClose(
+        listing,
+        await daily(
+          key,
+          { from: addDays(marketDay(clock), -20), to: marketDay(clock), adjust: "none" },
+          signal,
+        ),
+      );
+    if (listing.kind === "fund") {
+      const quoted = await firstAnswer(
+        [...(funds ? [() => (funds as ReturnType<typeof etfs>).quote(listing, signal)] : []), lastOf],
+        signal,
+      );
+      return {
+        ...readAt(quoted, clock),
+        instrument: {
+          ...describe(listing, names),
+          ...(quoted.instrument?.name ? { name: quoted.instrument.name } : {}),
+        },
+        market_state:
+          quoted.quote_kind === "last" ? marketState(clock) : (quoted.market_state ?? marketState(clock)),
+      };
+    }
     const attempts: (() => Promise<Quote>)[] = [
       async () => fromOrderBook(await bridge.call("stock_bid_ask_em", { symbol: listing.code }, signal)),
       async () => fromSnapshot(listing, await snapshot(signal)),
-      async () =>
-        lastClose(
-          listing,
-          await daily(
-            key,
-            { from: addDays(marketDay(clock), -20), to: marketDay(clock), adjust: "none" },
-            signal,
-          ),
-        ),
+      lastOf,
     ];
     const quoted = await firstAnswer(attempts, signal);
     return {
@@ -147,7 +176,7 @@ export function prices(bridge: AkshareBridge, names: CodeNames, now: () => Date)
 }
 
 /** The instrument as answers describe it: key, Chinese name when known, currency, venue. */
-export function describe(instrument: Listing | IndexSeries, names: CodeNames): Instrument {
+export function describe(instrument: Listing | IndexSeries | Fund, names: CodeNames): Instrument {
   if (instrument.kind === "index") {
     return {
       key: instrument.key,
@@ -158,10 +187,10 @@ export function describe(instrument: Listing | IndexSeries, names: CodeNames): I
   }
   return {
     key: instrument.key,
-    name: names.peek(instrument.code) ?? null,
+    name: (instrument.kind === "fund" ? etfName(instrument.code) : names.peek(instrument.code)) ?? null,
     currency: "CNY",
     venue: instrument.venue === "XSHG" ? "Shanghai Stock Exchange" : "Shenzhen Stock Exchange",
-    classification: { instrument_type: "stock" },
+    classification: { instrument_type: instrument.kind === "fund" ? "etf" : "stock" },
   };
 }
 
@@ -169,7 +198,7 @@ export function describe(instrument: Listing | IndexSeries, names: CodeNames): I
 async function dailyRows(
   bridge: AkshareBridge,
   kept: Kept,
-  instrument: Listing | IndexSeries,
+  instrument: Listing | IndexSeries | Fund,
   window: { from: string; to: string },
   adjust: Adjust,
   signal?: AbortSignal,
@@ -205,6 +234,24 @@ async function dailyRows(
     );
   }
   const flag = AKSHARE_ADJUST[adjust];
+  if (instrument.kind === "fund") {
+    // Eastmoney's ETF bars are behind push2his, which refuses this client: Sina's, then Tencent's.
+    return kept.window(
+      `${instrument.key}|${start_date}|${end_date}`,
+      () =>
+        firstAnswer([
+          async () =>
+            records(
+              await bridge.call("stock_zh_a_hist_sina", { symbol, start_date, end_date, adjust: "" }),
+            ).map(englishBar),
+          async () =>
+            records(
+              await bridge.call("stock_zh_a_hist_tx", { symbol, start_date, end_date, adjust: "" }),
+            ).map(englishBar),
+        ]),
+      signal,
+    );
+  }
   return kept.window(
     `${instrument.key}|${start_date}|${end_date}|${adjust}`,
     () =>
@@ -366,7 +413,7 @@ function fromSnapshot(listing: Listing, rows: Map<string, Record<string, unknown
 }
 
 /** The last daily bar as the last close, when no site gives a quote. */
-function lastClose(listing: Listing, bars: DailyBars): Quote {
+function lastClose(listing: Listing | Fund, bars: DailyBars): Quote {
   const last = bars.bars.at(-1);
   if (!last)
     throw new DataError("no_data", `akshare has no recent price for ${listing.key}`, { source: SOURCE });

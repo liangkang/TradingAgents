@@ -16,6 +16,7 @@ import type { AkshareBridge } from "./bridge.js";
 import { tradingCalendar } from "./calendar.js";
 import { economicCalendar } from "./econ-calendar.js";
 import { estimates } from "./estimates.js";
+import { etfs } from "./etfs.js";
 import { events } from "./events.js";
 import { filings } from "./filings.js";
 import { flows } from "./flows.js";
@@ -45,7 +46,8 @@ export function akshareProvider(
   const jin10 = options.jin10 === undefined ? jin10FromEnv() : (options.jin10 ?? undefined);
   const names = codeNames(bridge, now);
   tradingCalendar(bridge, now);
-  const price = prices(bridge, names, now);
+  const funds = etfs(bridge, now);
+  const price = prices(bridge, names, now, funds);
   const statement = statements(bridge, names, now);
   const filing = filings(bridge, names, now);
   const article = news(bridge, names, now, jin10 ? jin10News(jin10) : undefined);
@@ -107,7 +109,16 @@ export function akshareProvider(
         section: (target, query, call?) => filing.section(target, query, call),
       },
       profiles: {
-        profile: (symbol, call?) => company.profile(symbol, call),
+        profile: (symbol, call?) => {
+          if (chinaInstrumentOrNone(symbol)?.kind === "fund") {
+            throw new DataError(
+              "invalid",
+              `${symbol} is an ETF: cn_fundamentals with view etf gives the index it tracks, its size, fees and shares`,
+              { source: SOURCE, retry: "change_request" },
+            );
+          }
+          return company.profile(symbol, call);
+        },
         analyst: (symbol, call?) => expected.analyst(symbol, call),
         calendar: (symbol, call?) => expected.calendar(symbol, call),
       },
@@ -131,7 +142,7 @@ export function akshareProvider(
       },
       instruments: {
         search: async (query, kind, call?) => {
-          const matches = await search(query, kind, names, call?.signal);
+          const matches = await search(query, kind, names, funds, call?.signal);
           // Nothing of China's: another source may know it.
           if (!matches.length) {
             throw new DataError("unsupported", `akshare knows no China instrument matching ${query}`, {
@@ -149,6 +160,7 @@ export function akshareProvider(
     flows: flows(bridge, now),
     calendar: economicCalendar(bridge, now),
     industries: sectors,
+    etfs: funds,
     ...(jin10 ? { world: jin10Quotes(jin10, now) } : {}),
   });
   return provider;
@@ -161,6 +173,7 @@ export type ChinaExtras = {
   flows: ReturnType<typeof flows>;
   calendar: ReturnType<typeof economicCalendar>;
   industries: ReturnType<typeof industries>;
+  etfs: ReturnType<typeof etfs>;
   /** Jin10's world quotes, when its token is set. */
   world?: ReturnType<typeof jin10Quotes>;
 };
@@ -170,6 +183,15 @@ const EXTRAS = new WeakMap<object, ChinaExtras>();
 /** The China extras of an akshare provider; none for any other provider, or none at all. */
 export function chinaExtrasOf(provider: unknown): ChinaExtras | undefined {
   return provider && typeof provider === "object" ? EXTRAS.get(provider) : undefined;
+}
+
+/** The China instrument a key names, or none (a malformed key included). */
+function chinaInstrumentOrNone(key: string) {
+  try {
+    return chinaInstrument(key);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether a key names one of China's instruments (a malformed China code counts: it is ours to refuse). */
@@ -200,6 +222,7 @@ async function search(
   query: string,
   kind: string | undefined,
   names: CodeNames,
+  funds: ReturnType<typeof etfs>,
   signal?: AbortSignal,
 ): Promise<InstrumentMatch[]> {
   const wanted = query.trim().replace(/\s+/g, "").toUpperCase();
@@ -219,6 +242,15 @@ async function search(
           }));
   if (kind && kind !== "stock" && kind !== "security") return indices;
   if (!/[一-鿿]/.test(wanted) && !/^\d{1,6}$/.test(wanted)) return indices;
+  // An ETF asked for by name (沪深300ETF, 黄金ETF) or code (510300, 159915): Sina's list of every ETF.
+  if (/ETF|基金/.test(wanted) || /^(5[168]|159)\d{0,4}$/.test(wanted)) {
+    const found = await funds.search(wanted, signal).catch(() => []);
+    const rank = (match: InstrumentMatch) => {
+      const name = (match.name ?? "").toUpperCase();
+      return match.key.endsWith(wanted) || name === wanted ? 0 : name.startsWith(wanted) ? 1 : 2;
+    };
+    if (found.length) return [...indices, ...found.sort((a, b) => rank(a) - rank(b))];
+  }
   // An index named exactly ("沪深300") needs no stock list.
   if (indices.some((index) => index.name === wanted)) return indices;
   let table: Map<string, string>;

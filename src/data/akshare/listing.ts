@@ -4,7 +4,8 @@
  * A-share listings and index series as the akshare provider reads them. A listing's key is
  * `XSHG:600519` or `XSHE:000001`; `600519.SS` (or `.SH`), `000001.SZ` and a bare six-digit code are
  * aliases of it. A bare code belongs to a venue by its first digits: 60 and 68 to Shanghai, 00 and 30 to
- * Shenzhen. B shares, funds and Beijing listings are not A-share stocks here, and are not guessed at.
+ * Shenzhen. Exchange-traded funds (ETFs) are their own kind (`Fund`): codes 51, 56 and 58 in Shanghai, 159 in
+ * Shenzhen. B shares, other funds and Beijing listings are neither here, and are not guessed at.
  * Indices are series (`series:cn.equity_index.csi300`), never listings, so `000001` is always Ping An
  * Bank and the SSE Composite is only its series key.
  */
@@ -17,6 +18,9 @@ export type Venue = "XSHG" | "XSHE";
 
 /** An A-share stock: its venue, six-digit code, and the key answers name it by. */
 export type Listing = { kind: "listing"; venue: Venue; code: string; key: string };
+
+/** An exchange-traded fund (ETF, 场内基金) on a China exchange: its venue, code and key. */
+export type Fund = { kind: "fund"; venue: Venue; code: string; key: string };
 
 /** A China equity index: its series key, code, and the prefix Sina spells it with. */
 export type IndexSeries = { kind: "index"; key: string; code: string; exchange: "sh" | "sz"; name: string };
@@ -41,6 +45,12 @@ const VENUE_OF_PREFIX: ReadonlyArray<[RegExp, Venue]> = [
   [/^(00|30)/, "XSHE"],
 ];
 
+/** The first digits of each venue's ETF codes. */
+const FUND_OF_PREFIX: ReadonlyArray<[RegExp, Venue]> = [
+  [/^5[168]/, "XSHG"],
+  [/^159/, "XSHE"],
+];
+
 const ALIAS_SUFFIX: Readonly<Record<string, Venue>> = { SS: "XSHG", SH: "XSHG", SZ: "XSHE" };
 
 /**
@@ -48,7 +58,7 @@ const ALIAS_SUFFIX: Readonly<Record<string, Venue>> = { SS: "XSHG", SH: "XSHG", 
  * instrument). A key on an A-share venue that is not an A-share stock is refused as invalid, with what
  * to ask for instead.
  */
-export function chinaInstrument(key: string): Listing | IndexSeries | undefined {
+export function chinaInstrument(key: string): Listing | IndexSeries | Fund | undefined {
   const { kind, id } = parseInstrument(key);
   if (kind === "series") return indexOf(id);
   if (kind !== "security") return undefined;
@@ -58,8 +68,10 @@ export function chinaInstrument(key: string): Listing | IndexSeries | undefined 
   if (suffixed) return listingAt(ALIAS_SUFFIX[suffixed[2] as string] as Venue, suffixed[1] as string, key);
   if (/^\d{6}$/.test(id)) {
     const venue = venueOf(id);
-    if (!venue) throw notAStock(key, id);
-    return listing(venue, id);
+    if (venue) return listing(venue, id);
+    const fundVenue = fundVenueOf(id);
+    if (fundVenue) return fund(fundVenue, id);
+    throw notAStock(key, id);
   }
   return undefined;
 }
@@ -71,8 +83,8 @@ export function listingOf(key: string): Listing {
   throw new DataError("unsupported", `akshare serves A-share stocks only, not ${key}`, { source: SOURCE });
 }
 
-/** The listing or index a key names; any other instrument is another source's (`unsupported`). */
-export function priced(key: string): Listing | IndexSeries {
+/** The listing, ETF or index a key names; any other instrument is another source's (`unsupported`). */
+export function priced(key: string): Listing | IndexSeries | Fund {
   const found = chinaInstrument(key);
   if (found) return found;
   throw new DataError("unsupported", `akshare serves A-shares and China indices only, not ${key}`, {
@@ -80,8 +92,8 @@ export function priced(key: string): Listing | IndexSeries {
   });
 }
 
-/** How Sina and Tencent spell a listing or index: `sh600519`, `sz000001`, `sh000300`. */
-export function sinaSymbol(instrument: Listing | IndexSeries): string {
+/** How Sina and Tencent spell a listing, ETF or index: `sh600519`, `sz159915`, `sh000300`. */
+export function sinaSymbol(instrument: Listing | IndexSeries | Fund): string {
   if (instrument.kind === "index") return `${instrument.exchange}${instrument.code}`;
   return `${instrument.venue === "XSHG" ? "sh" : "sz"}${instrument.code}`;
 }
@@ -95,9 +107,18 @@ function venueOf(code: string): Venue | undefined {
   return VENUE_OF_PREFIX.find(([prefix]) => prefix.test(code))?.[1];
 }
 
-function listingAt(venue: Venue, code: string, key: string): Listing {
-  if (venueOf(code) !== venue) throw notAStock(key, code);
-  return listing(venue, code);
+function fundVenueOf(code: string): Venue | undefined {
+  return FUND_OF_PREFIX.find(([prefix]) => prefix.test(code))?.[1];
+}
+
+function listingAt(venue: Venue, code: string, key: string): Listing | Fund {
+  if (venueOf(code) === venue) return listing(venue, code);
+  if (fundVenueOf(code) === venue) return fund(venue, code);
+  throw notAStock(key, code);
+}
+
+function fund(venue: Venue, code: string): Fund {
+  return { kind: "fund", venue, code, key: `${venue}:${code}` };
 }
 
 function listing(venue: Venue, code: string): Listing {
@@ -120,13 +141,13 @@ function indexOf(id: string): IndexSeries | undefined {
   return { kind: "index", key: `series:${INDEX_PREFIX}${name}`, ...index };
 }
 
-/** A code on an A-share venue that is not an A-share stock: a B share, a fund, an index code, a Beijing listing. */
+/** A code on an A-share venue that is neither an A-share stock nor an ETF: a B share, an index code, a Beijing listing. */
 function notAStock(key: string, code: string): DataError {
   const index = Object.entries(INDICES).find(([, known]) => known.code === code);
   const hint = index ? `; the index ${index[1].name} is series:${INDEX_PREFIX}${index[0]}` : "";
   return new DataError(
     "invalid",
-    `${key} is not a Shanghai or Shenzhen A-share stock (codes starting 60, 68, 00 or 30)${hint}`,
+    `${key} is not a Shanghai or Shenzhen A-share stock (codes starting 60, 68, 00 or 30) or ETF (51, 56, 58, 159)${hint}`,
     { source: SOURCE, retry: "change_request" },
   );
 }

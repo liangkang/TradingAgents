@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** What the China fork's own data tools (src/cn/china-tools.ts, src/cn/flows-tool.ts) share. */
 import { z } from "zod";
-import { chinaInstrument } from "../data/akshare/listing.js";
+import { chinaInstrument, type Fund } from "../data/akshare/listing.js";
 import type { ChinaExtras } from "../data/akshare/provider.js";
 import { DataError } from "../data/errors.js";
 
@@ -34,4 +34,17 @@ export function aShare(given: string): string {
     });
   }
   return found.key;
+}
+
+/** An ETF's key and venue, or a refusal for anything else. */
+export function etfOf(given: string): Fund {
+  const found = chinaInstrument(given);
+  if (found?.kind !== "fund") {
+    throw new DataError(
+      "invalid",
+      `${given} is not a China ETF: the etf view is for ETFs (codes 51, 56, 58 in Shanghai, 159 in Shenzhen)`,
+      { source: "akshare", retry: "change_request" },
+    );
+  }
+  return found;
 }
