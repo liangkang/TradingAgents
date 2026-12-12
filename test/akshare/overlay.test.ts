@@ -88,3 +88,29 @@ describe("agent and skill overlay", () => {
     );
   });
 });
+
+describe("prediction_markets in English", () => {
+  test("a Chinese topic is refused with how to write it, before Polymarket is asked; English goes on", async () => {
+    const asked: string[] = [];
+    const data = {
+      predictionMarkets: {
+        search: async (topic: string) => {
+          asked.push(topic);
+          return { data: { open: [], dropped: 0, more: false }, source: "Polymarket" };
+        },
+      },
+    } as unknown as Capabilities;
+    const tool = dataTools(data, clock).find(([, one]) => one.name === "prediction_markets")?.[1];
+    if (!tool || tool.kind === "control") throw new Error("no prediction_markets tool");
+    expect(tool.description).toContain("write the topic in English");
+    const signal = new AbortController().signal;
+    const context = { signal } as Parameters<typeof tool.run>[1];
+    await expect(tool.run({ topic: "美联储降息", limit: 6 }, context)).rejects.toMatchObject({
+      kind: "invalid",
+      message: expect.stringContaining("Fed rate cut"),
+    });
+    expect(asked).toEqual([]);
+    await tool.run({ topic: "Fed rate cut", limit: 6 }, context).catch(() => undefined);
+    expect(asked).toEqual(["Fed rate cut"]);
+  });
+});

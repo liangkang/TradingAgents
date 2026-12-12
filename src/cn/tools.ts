@@ -18,6 +18,8 @@
  * - profile: an A-share's facts upstream's profile has no field for (its board, listing date, H shares,
  *   indices), shown after the profile's own.
  * - ownership: an A-share's ten largest shareholders, with their stakes and changes, for view institutional.
+ * - prediction_markets: a topic in English only (Polymarket's markets are written in English, and a Chinese
+ *   topic finds none), said in the description and refused with how to write it.
  * - filings: an A-share's announcements from cninfo, listed with their titles; forms are cninfo's
  *   categories for an A-share, SEC forms otherwise.
  */
@@ -61,6 +63,12 @@ export const DESCRIPTION_PATCHES: Readonly<Record<string, readonly (readonly [st
     [
       "One financial statement of a US-listed company from its SEC filings, newest period first, each value with the filing it comes from.",
       "One financial statement of a company, newest period first, each value with the report it comes from: China A-shares (the default market) from their periodic reports, with line names in Chinese as filed and values in CNY; US-listed companies from their SEC filings. For an A-share, period_type cumulative gives the reports as filed (a third-quarter report, 三季报, is January to September); quarterly gives each quarter's own three months.",
+    ],
+  ],
+  prediction_markets: [
+    [
+      "Today only: the source keeps no history.",
+      "Today only: the source keeps no history. Its markets are written in English: write the topic in English (美联储降息 is Fed rate cut; for China, such as China tariffs, Taiwan, yuan or China GDP).",
     ],
   ],
   filings: [
@@ -146,6 +154,7 @@ function overlaid(capability: Capability, tool: Tool, data: Capabilities): [Capa
   if (tool.name === "ownership") return [capability, ownershipAgain(described, data)];
   if (tool.name === "price_history") return [capability, priceHistoryAgain(described)];
   if (tool.name === "markets") return [capability, marketsAgain(described, data)];
+  if (tool.name === "prediction_markets") return [capability, predictionMarketsAgain(described)];
   if (tool.name === "macro_series") return [capability, noted(described, () => macroNotes())];
   if (tool.name === "corporate_actions") return [capability, noted(described, () => actionNotes())];
   if (tool.name === "news") {
@@ -233,6 +242,35 @@ function newsAgain(tool: Tool): Tool {
       ),
   });
   return { ...tool, input } as Tool;
+}
+
+/**
+ * The prediction_markets tool asking for its topic in English: Polymarket's search reads English titles, so
+ * a topic in Chinese finds nothing, and the empty answer would read as no market on it.
+ */
+function predictionMarketsAgain(tool: Tool): Tool {
+  if (tool.kind === "control" || !(tool.input instanceof z.ZodObject)) return tool;
+  const topic = (tool.input.shape as Record<string, z.ZodType>).topic;
+  if (!topic) return tool;
+  const input = tool.input.extend({
+    topic: topic.describe('A short topic in English, such as "Fed rate cut December" or "China tariffs"'),
+  });
+  const run = tool.run;
+  return {
+    ...tool,
+    input,
+    async run(given, context) {
+      const { topic: asked } = given as { topic: string };
+      if (/[\u3400-\u9fff\uf900-\ufaff]/.test(asked)) {
+        throw new DataError(
+          "invalid",
+          `Polymarket's markets are written in English, and a topic in Chinese ("${asked}") finds none: write it in English, such as "Fed rate cut" for 美联储降息, "China tariffs" for 中美关税, "Taiwan" for 台海`,
+          { source: "prediction_markets", retry: "change_request" },
+        );
+      }
+      return run(given, context);
+    },
+  } as Tool;
 }
 
 /** The price_history tool with `adjust` for an A-share's prices, passed to akshare with the request. */

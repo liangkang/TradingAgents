@@ -13,6 +13,8 @@
  */
 import { startChinaData } from "../../src/cn/startup.ts";
 import { akshareProvider } from "../../src/data/akshare/provider.ts";
+import { PolymarketClient } from "../../src/data/polymarket/client.ts";
+import { polymarketProvider } from "../../src/data/polymarket/provider.ts";
 import { route } from "../../src/data/router.ts";
 import { dataTools } from "../../src/tools/catalog.ts";
 import { renderResult } from "../../src/tools/render.ts";
@@ -105,6 +107,13 @@ const CHECKS: Check[] = [
     input: { symbol: "159915", view: "etf" },
   },
   { label: "profile of an etf", tool: "profile", input: { symbol: "510300" }, refused: "invalid" },
+  { label: "prediction_markets in English", tool: "prediction_markets", input: { topic: "China tariffs" } },
+  {
+    label: "prediction_markets in Chinese (refused)",
+    tool: "prediction_markets",
+    input: { topic: "美联储降息" },
+    refused: "invalid",
+  },
   { label: "profile", tool: "profile", input: { symbol: STOCK } },
   { label: "estimates", tool: "estimates", input: { symbol: STOCK } },
   { label: "corporate_actions", tool: "corporate_actions", input: { symbol: STOCK } },
@@ -177,7 +186,11 @@ const clock = () => new Date();
 const bridge = startChinaData();
 const akshare = akshareProvider(bridge, { now: clock });
 const tools = new Map(
-  dataTools(route({ akshare }).capabilities, clock, akshare).map(([, tool]) => [tool.name, tool]),
+  dataTools(
+    route({ akshare, polymarket: polymarketProvider(new PolymarketClient()) }).capabilities,
+    clock,
+    akshare,
+  ).map(([, tool]) => [tool.name, tool]),
 );
 const found: Found = {};
 let failed = 0;
