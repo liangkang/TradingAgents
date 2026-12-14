@@ -13,11 +13,10 @@
  * directory (`~/.tauric/tradingagents/`), beside the other keys; read only when the file is the user's own
  * and not open to others, as the app reads its keys. Without either, Jin10 is off and nothing asks it.
  */
-import { readFileSync, statSync } from "node:fs";
 import { envName } from "../../config/env.js";
-import { resolvePaths } from "../../config/paths.js";
 import { marketDay } from "../../contracts/market.js";
 import { DataError } from "../errors.js";
+import { storedKey } from "../stored-key.js";
 
 export const JIN10 = "jin10";
 export const JIN10_TOKEN_ENV = envName("JIN10_TOKEN");
@@ -42,17 +41,7 @@ export type Jin10Client = {
 export function jin10Token(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const given = env[JIN10_TOKEN_ENV]?.trim();
   if (given !== undefined) return given && given !== "off" ? given : undefined;
-  try {
-    const path = resolvePaths(env).credentials;
-    const stat = statSync(path);
-    // Not the user's own, or open to others: not used, as the app's keys are not (src/store/private-file.ts).
-    if (process.platform !== "win32" && (stat.uid !== process.getuid?.() || stat.mode & 0o077))
-      return undefined;
-    const stored = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)[JIN10_CREDENTIAL];
-    return typeof stored === "string" && stored.trim() ? stored.trim() : undefined;
-  } catch {
-    return undefined;
-  }
+  return storedKey(JIN10_CREDENTIAL, env);
 }
 
 /** Jin10's client when a token is set; none otherwise. */

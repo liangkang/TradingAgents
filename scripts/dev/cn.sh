@@ -13,6 +13,8 @@
 # http://127.0.0.1:8118; the terminal then needs no global HTTPS_PROXY.
 # Jin10 (金十数据: flash news, searches in Chinese, world quotes): its token as "jin10" in
 # ~/.tauric/tradingagents/credentials.json, or TRADINGAGENTS_JIN10_TOKEN; without one, Jin10 is off.
+# Web search (the web_search tool): DeepSeek's key, the one its models use (DEEPSEEK_API_KEY, or
+# "deepseek" in credentials.json); each search is paid; TRADINGAGENTS_WEB_SEARCH=off turns it off.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -40,6 +42,13 @@ if [[ -n "${TRADINGAGENTS_JIN10_TOKEN:-}" ]] || grep -q '"jin10"' "$HOME/.tauric
   echo "Jin10: on" >&2
 else
   echo "Jin10 is off: put its token as \"jin10\" in ~/.tauric/tradingagents/credentials.json (from https://mcp.jin10.com/app)." >&2
+fi
+if [[ "${TRADINGAGENTS_WEB_SEARCH:-}" == "off" ]]; then
+  echo "Web search: off (TRADINGAGENTS_WEB_SEARCH=off)" >&2
+elif [[ -n "${DEEPSEEK_API_KEY:-}" ]] || grep -q '"deepseek"' "$HOME/.tauric/tradingagents/credentials.json" 2>/dev/null; then
+  echo "Web search: on (DeepSeek's, paid per search)" >&2
+else
+  echo "Web search is off: it uses DeepSeek's key (DEEPSEEK_API_KEY, or \"deepseek\" in ~/.tauric/tradingagents/credentials.json)." >&2
 fi
 
 cd "$ROOT"

@@ -11,6 +11,7 @@ import { DataError } from "../errors.js";
 import { type Jin10Client, jin10FromEnv } from "../jin10/client.js";
 import { jin10News } from "../jin10/news.js";
 import { jin10Quotes } from "../jin10/quotes.js";
+import { type WebSearch, webSearchFromEnv } from "../websearch/deepseek.js";
 import { corporateActions } from "./actions.js";
 import type { AkshareBridge } from "./bridge.js";
 import { tradingCalendar } from "./calendar.js";
@@ -37,13 +38,16 @@ export type { Adjust };
 /**
  * `jin10`: Jin10's client (its flash news, searches and world quotes join China's), by default from its
  * token in the environment or the configuration directory (src/data/jin10/client.ts); null for none.
+ * `web`: web search for the web_search tool, by default DeepSeek's with its key from the same places
+ * (src/data/websearch/deepseek.ts); null for none.
  */
 export function akshareProvider(
   bridge: AkshareBridge,
-  options: { now?: () => Date; jin10?: Jin10Client | null } = {},
+  options: { now?: () => Date; jin10?: Jin10Client | null; web?: WebSearch | null } = {},
 ) {
   const now = options.now ?? (() => new Date());
   const jin10 = options.jin10 === undefined ? jin10FromEnv() : (options.jin10 ?? undefined);
+  const web = options.web === undefined ? webSearchFromEnv() : (options.web ?? undefined);
   const names = codeNames(bridge, now);
   tradingCalendar(bridge, now);
   const funds = etfs(bridge, now);
@@ -162,6 +166,7 @@ export function akshareProvider(
     industries: sectors,
     etfs: funds,
     ...(jin10 ? { world: jin10Quotes(jin10, now) } : {}),
+    ...(web ? { web } : {}),
   });
   return provider;
 }
@@ -176,6 +181,8 @@ export type ChinaExtras = {
   etfs: ReturnType<typeof etfs>;
   /** Jin10's world quotes, when its token is set. */
   world?: ReturnType<typeof jin10Quotes>;
+  /** Web search, when DeepSeek's key is set. */
+  web?: WebSearch;
 };
 
 const EXTRAS = new WeakMap<object, ChinaExtras>();

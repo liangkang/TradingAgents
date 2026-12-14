@@ -76,10 +76,10 @@ export const SKILL_PATCHES: Readonly<
 
 /** Per agent: the China tools it is given beside upstream's. */
 export const AGENT_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  equity: ["cn_fundamentals"],
-  risk: ["cn_events"],
+  equity: ["cn_fundamentals", "web_search"],
+  risk: ["cn_events", "web_search"],
   quant: ["cn_flows"],
-  macro: ["cn_flows", "economic_calendar", "global_quotes"],
+  macro: ["cn_flows", "economic_calendar", "global_quotes", "web_search"],
 };
 
 /** The built-in skills with the China overlay. */

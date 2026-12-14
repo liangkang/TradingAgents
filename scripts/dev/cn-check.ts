@@ -26,7 +26,12 @@ type Check = {
   /** A refusal this kind is the right answer (what A-shares do not have). */
   refused?: string;
 };
-type Found = { article?: string | undefined; jin10Article?: string | undefined; annual?: string | undefined };
+type Found = {
+  article?: string | undefined;
+  jin10Article?: string | undefined;
+  annual?: string | undefined;
+  webPage?: string | undefined;
+};
 
 const STOCK = "600519";
 const CHECKS: Check[] = [
@@ -113,6 +118,12 @@ const CHECKS: Check[] = [
     tool: "prediction_markets",
     input: { topic: "美联储降息" },
     refused: "invalid",
+  },
+  { label: "web_search", tool: "web_search", input: { query: "德明利 客户", count: 5 } },
+  {
+    label: "web_search read (a page the search found)",
+    tool: "web_search",
+    input: (found) => (found.webPage ? { read: found.webPage } : undefined),
   },
   { label: "profile", tool: "profile", input: { symbol: STOCK } },
   { label: "estimates", tool: "estimates", input: { symbol: STOCK } },
@@ -266,6 +277,9 @@ function remember(tool: string, payload: unknown) {
     const listed = (payload as { announcements?: { title: string; form: string; accession: string }[] })
       .announcements;
     found.annual ??= listed?.find((one) => one.form === "年报" && !/摘要|英文/.test(one.title))?.accession;
+  }
+  if (tool === "web_search") {
+    found.webPage ??= (payload as { data?: { pages?: { id: string }[] } }).data?.pages?.[0]?.id;
   }
   if (tool === "news") {
     const ids = [...JSON.stringify(payload).matchAll(/"id":"([^"]+)"/g)].map((match) => match[1] as string);

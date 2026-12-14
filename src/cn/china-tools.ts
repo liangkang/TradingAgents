@@ -18,6 +18,7 @@ import { calendarTool } from "./calendar-tool.js";
 import { flowsTool } from "./flows-tool.js";
 import { globalQuotesTool } from "./global-quotes-tool.js";
 import { ANSWER, type Answer, aShare, etfOf, needed } from "./tool-parts.js";
+import { webSearchTool } from "./web-search-tool.js";
 
 /** The China tools' names, which agents may name. */
 export const CHINA_TOOL_NAMES = [
@@ -26,6 +27,7 @@ export const CHINA_TOOL_NAMES = [
   "cn_flows",
   "economic_calendar",
   "global_quotes",
+  "web_search",
 ] as const;
 
 /** The China tools, each with the capability it is counted under (both are served by akshare first). */
@@ -36,6 +38,7 @@ export function chinaTools(extras: ChinaExtras | undefined): [Capability, Tool][
     ["priceHistory", flowsTool(extras) as Tool],
     ["macroSeries", calendarTool(extras) as Tool],
     ["markets", globalQuotesTool(extras) as Tool],
+    ["news", webSearchTool(extras) as Tool],
   ];
 }
 
