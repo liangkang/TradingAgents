@@ -79,7 +79,7 @@ export const AGENT_TOOLS: Readonly<Record<string, readonly string[]>> = {
   equity: ["cn_fundamentals", "web_search"],
   risk: ["cn_events", "web_search"],
   quant: ["cn_flows"],
-  macro: ["cn_flows", "economic_calendar", "global_quotes", "web_search"],
+  macro: ["cn_flows", "economic_calendar", "global_quotes"],
 };
 
 /** The built-in skills with the China overlay. */

@@ -121,6 +121,12 @@ const CHECKS: Check[] = [
   },
   { label: "web_search", tool: "web_search", input: { query: "德明利 客户", count: 5 } },
   {
+    label: "web_search for a price (refused: quote's)",
+    tool: "web_search",
+    input: { query: "德明利 股价" },
+    refused: "invalid",
+  },
+  {
     label: "web_search read (a page the search found)",
     tool: "web_search",
     input: (found) => (found.webPage ? { read: found.webPage } : undefined),

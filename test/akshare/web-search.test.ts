@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { webSearchTool } from "../../src/cn/web-search-tool.ts";
+import { SEARCHES_PER_AGENT, servedElsewhere, webSearchTool } from "../../src/cn/web-search-tool.ts";
 import type { ChinaExtras } from "../../src/data/akshare/provider.ts";
 import { MOST_SEARCHES, webSearch, webSearchKey } from "../../src/data/websearch/deepseek.ts";
 
@@ -197,5 +197,51 @@ describe("the web_search tool", () => {
     await expect(off.run({ query: "德明利", count: 8 }, context)).rejects.toMatchObject({
       kind: "not_configured",
     });
+  });
+});
+
+describe("web_search, the last resort", () => {
+  test("a query about what the data tools serve is pointed to them; one asking what search is for goes on", () => {
+    expect(servedElsewhere("德明利 股价")?.tools).toBe("quote and price_history");
+    expect(servedElsewhere("德明利 市盈率")?.tools).toBe("cn_fundamentals (view valuation)");
+    expect(servedElsewhere("德明利 PE 多少")).toMatchObject({ word: "PE" });
+    expect(servedElsewhere("德明利 2026 净利润")?.tools).toBe("statements");
+    expect(servedElsewhere("德明利 十大股东")?.tools).toBe("ownership");
+    expect(servedElsewhere("中国 CPI 11月")?.tools).toBe("macro_series");
+    expect(servedElsewhere("德明利 客户")).toBeUndefined();
+    expect(servedElsewhere("德明利 前五大客户 营收占比")).toBeUndefined();
+    expect(servedElsewhere("宁德时代 海外工厂 进展")).toBeUndefined();
+    expect(servedElsewhere("OpenAI 新模型 发布")).toBeUndefined();
+  });
+
+  test(`at most ${SEARCHES_PER_AGENT} searches in one agent's work; the same search again and reading pages are free`, async () => {
+    const { fetch, asked } = fake();
+    const web = webSearch({ key: "k", fetch, now: () => new Date(TODAY), realNow: () => TODAY });
+    const tool = webSearchTool({ web } as unknown as ChinaExtras);
+    const inRun = (run: string) => ({ signal: new AbortController().signal, evidence: { run } }) as never;
+    let id = "";
+    for (let i = 0; i < SEARCHES_PER_AGENT; i++) {
+      const found = await tool.run({ query: `德明利 客户 ${i}`, count: 3 }, inRun("equity-1"));
+      id = (found.payload.data as { pages: { id: string }[] }).pages[0]?.id as string;
+    }
+    await tool.run({ query: "德明利 客户 0", count: 3 }, inRun("equity-1"));
+    await tool.run({ read: id, count: 3 }, inRun("equity-1"));
+    await expect(tool.run({ query: "德明利 供应商", count: 3 }, inRun("equity-1"))).rejects.toMatchObject({
+      kind: "quota",
+    });
+    // Another agent's work has its own.
+    await tool.run({ query: "德明利 供应商", count: 3 }, inRun("risk-1"));
+    expect(asked.length).toBe(SEARCHES_PER_AGENT + 1);
+  });
+
+  test("a refused query asks nothing of the source", async () => {
+    const { fetch, asked } = fake();
+    const tool = webSearchTool({
+      web: webSearch({ key: "k", fetch, now: () => new Date(TODAY), realNow: () => TODAY }),
+    } as unknown as ChinaExtras);
+    await expect(
+      tool.run({ query: "德明利 股价", count: 3 }, { signal: new AbortController().signal } as never),
+    ).rejects.toMatchObject({ kind: "invalid", message: expect.stringContaining("quote and price_history") });
+    expect(asked).toEqual([]);
   });
 });
