@@ -1,7 +1,7 @@
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 /**
- * akshare as a data provider: A-share stocks and China indices, through the Python bridge
+ * akshare as a data provider: A-share and Hong Kong stocks, ETFs and China indices, through the Python bridge
  * (docs/adr/0001). It answers only China's instruments and says `unsupported` at once for anything else,
  * so it can stand first in every route without costing other markets a request. Its data stays on this
  * computer: it does not sync.
@@ -13,6 +13,7 @@ import { jin10News } from "../jin10/news.js";
 import { jin10Quotes } from "../jin10/quotes.js";
 import { type WebSearch, webSearchFromEnv } from "../websearch/deepseek.js";
 import { corporateActions } from "./actions.js";
+import { ahShares } from "./ah-shares.js";
 import type { AkshareBridge } from "./bridge.js";
 import { tradingCalendar } from "./calendar.js";
 import { economicCalendar } from "./econ-calendar.js";
@@ -22,7 +23,9 @@ import { events } from "./events.js";
 import { filings } from "./filings.js";
 import { flows } from "./flows.js";
 import { fundamentals } from "./fundamentals.js";
+import { hkFinancials } from "./hk-financials.js";
 import { topHolders } from "./holders.js";
+import { hongKong, hongKongListing } from "./hong-kong.js";
 import { industries } from "./industries.js";
 import { chinaInstrument, INDICES, listingOf, priced, SOURCE } from "./listing.js";
 import { macro } from "./macro.js";
@@ -51,7 +54,17 @@ export function akshareProvider(
   const names = codeNames(bridge, now);
   tradingCalendar(bridge, now);
   const funds = etfs(bridge, now);
+  const hk = hongKong(bridge, now);
+  const hkReports = hkFinancials(bridge, now);
   const price = prices(bridge, names, now, funds);
+  const quote = (key: string, signal?: AbortSignal) => {
+    const stock = hongKongListing(key);
+    return stock ? hk.quote(stock, signal) : price.quote(key, signal);
+  };
+  const daily: typeof price.daily = (key, window, signal) => {
+    const stock = hongKongListing(key);
+    return stock ? hk.daily(stock, window, signal) : price.daily(key, window, signal);
+  };
   const statement = statements(bridge, names, now);
   const filing = filings(bridge, names, now);
   const article = news(bridge, names, now, jin10 ? jin10News(jin10) : undefined);
@@ -67,14 +80,16 @@ export function akshareProvider(
     name: SOURCE,
     capabilities: {
       quotes: {
-        quote: (key, call?) => price.quote(key, call?.signal),
+        quote: (key, call?) => quote(key, call?.signal),
         many: async (keys, call?) => {
           // Not one of them China's: another source's batch, at once. In a mixed batch, each other
           // market's instrument is `unsupported` on its own, and the router asks the next source for it.
           if (!keys.some(isChina)) {
-            throw new DataError("unsupported", "akshare serves A-shares only", { source: SOURCE });
+            throw new DataError("unsupported", "akshare serves mainland China and Hong Kong instruments", {
+              source: SOURCE,
+            });
           }
-          const answers = await Promise.allSettled(keys.map((key) => price.quote(key, call?.signal)));
+          const answers = await Promise.allSettled(keys.map(async (key) => quote(key, call?.signal)));
           return {
             quotes: answers.flatMap((answer, i) =>
               answer.status === "fulfilled" ? [{ instrument: keys[i] as string, quote: answer.value }] : [],
@@ -94,19 +109,19 @@ export function akshareProvider(
         },
       },
       priceHistory: {
-        daily: (key, window, call?) => price.daily(key, window, call?.signal),
+        daily: (key, window, call?) => daily(key, window, call?.signal),
         // Both from akshare, or neither: a comparison never mixes sources.
         dailyPair: async ([first, second], window, call?) => {
-          priced(first);
-          priced(second);
-          return [
-            await price.daily(first, window, call?.signal),
-            await price.daily(second, window, call?.signal),
-          ];
+          if (!hongKongListing(first)) priced(first);
+          if (!hongKongListing(second)) priced(second);
+          return [await daily(first, window, call?.signal), await daily(second, window, call?.signal)];
         },
       },
       statements: {
-        statement: (symbol, query, call?) => statement.statement(symbol, query, call),
+        statement: (symbol, query, call?) => {
+          const stock = hongKongListing(symbol);
+          return stock ? hkReports.statement(stock, query, call) : statement.statement(symbol, query, call);
+        },
       },
       filings: {
         list: (symbol, query, call?) => filing.list(symbol, query, call),
@@ -114,6 +129,8 @@ export function akshareProvider(
       },
       profiles: {
         profile: (symbol, call?) => {
+          const stock = hongKongListing(symbol);
+          if (stock) return hkReports.profile(stock, call);
           if (chinaInstrumentOrNone(symbol)?.kind === "fund") {
             throw new DataError(
               "invalid",
@@ -146,7 +163,21 @@ export function akshareProvider(
       },
       instruments: {
         search: async (query, kind, call?) => {
-          const matches = await search(query, kind, names, funds, call?.signal);
+          const canSearchHK = !kind || kind === "stock" || kind === "security";
+          const explicitHK = /^(?:XHKG:[0-9]{1,5}|[0-9]{1,5}\.HK)$/i.test(query.trim());
+          const hkStock =
+            explicitHK || /^[0-9]{1,5}$/.test(query.trim()) ? hongKongListing(query.trim()) : undefined;
+          const [mainland, hongkong] = await Promise.allSettled([
+            explicitHK ? Promise.resolve([]) : search(query, kind, names, funds, call?.signal),
+            canSearchHK ? hk.search(hkStock?.code ?? query, call?.signal) : Promise.resolve([]),
+          ]);
+          if (call?.signal?.aborted) call.signal.throwIfAborted();
+          const matches = [mainland, hongkong].flatMap((answer) =>
+            answer.status === "fulfilled" ? answer.value : [],
+          );
+          if (!matches.length) {
+            for (const result of [mainland, hongkong]) if (result.status === "rejected") throw result.reason;
+          }
           // Nothing of China's: another source may know it.
           if (!matches.length) {
             throw new DataError("unsupported", `akshare knows no China instrument matching ${query}`, {
@@ -161,10 +192,11 @@ export function akshareProvider(
   EXTRAS.set(provider, {
     fundamentals: fundamentals(bridge, company, (symbol, signal) => statement.reports(symbol, signal), now),
     events: events(bridge, now),
-    flows: flows(bridge, now),
+    flows: flows(bridge, now, undefined, names),
     calendar: economicCalendar(bridge, now),
     industries: sectors,
     etfs: funds,
+    ah: ahShares(bridge, now),
     ...(jin10 ? { world: jin10Quotes(jin10, now) } : {}),
     ...(web ? { web } : {}),
   });
@@ -179,6 +211,7 @@ export type ChinaExtras = {
   calendar: ReturnType<typeof economicCalendar>;
   industries: ReturnType<typeof industries>;
   etfs: ReturnType<typeof etfs>;
+  ah: ReturnType<typeof ahShares>;
   /** Jin10's world quotes, when its token is set. */
   world?: ReturnType<typeof jin10Quotes>;
   /** Web search, when DeepSeek's key is set. */
@@ -204,7 +237,7 @@ function chinaInstrumentOrNone(key: string) {
 /** Whether a key names one of China's instruments (a malformed China code counts: it is ours to refuse). */
 function isChina(key: string): boolean {
   try {
-    return chinaInstrument(key) !== undefined;
+    return hongKongListing(key) !== undefined || chinaInstrument(key) !== undefined;
   } catch {
     return true;
   }

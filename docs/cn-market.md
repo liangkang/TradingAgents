@@ -90,7 +90,13 @@
 
 当初就定在第二期的数据范围（2026-12-09 约定）：
 
-- [ ] 港股与 A/H 股：港股行情和财务，以及同一公司 A 股、H 股的价格和溢价对比。
+- [x] 港股与 A/H 股（2026-12-14 接入）：独立放在 `src/data/akshare/hong-kong.ts`、`hk-financials.ts`、`ah-shares.ts`，由 provider 和工具叠加层接线，不改上游数据类型。
+  - 港股代码：`XHKG:0700`、`0700.HK`、`00700`、`700` 都是腾讯控股；规范键至少 4 位，网站请求补成 5 位。纯 6 位代码仍是 A 股。当前接主港元柜台，不接人民币/美元双柜台。
+  - `find_instrument`：新浪港股名称建议接口，可用中文名、英文名或代码查询，与 A 股结果合并；人民币双柜台不重复列出。`quote`：腾讯单股快照，保留源时间、HKD 和股数单位，可能延迟；不把请求时间当成交时间，只供当天运行。
+  - `price_history`：新浪日线，支持 `adjust: forward/backward/none`，默认前复权。按 as-of 截断；当天日线保守等到香港时间 16:10 才放出（收市竞价可到 16:10，[港交所交易时段](https://www.hkex.com.hk/en/Services/Trading-hours-and-Severe-Weather-Arrangements/Trading-Hours/Securities-Market?sc_lang=en)），半日市也保守等到此时；不套用 A 股交易日历。成交量为股。
+  - `statements`：东方财富三张报表。`annual` 为实际财年的年报；利润表/现金流表用 `cumulative` 按原报表取数，不把半年数说成单季数；资产负债表也接受 `quarterly`，表示各报告期末的快照。每期的起始日期、币种从报告元数据取（腾讯财报是 CNY，而股价是 HKD），不假设财年结束于 12 月。未知币种留空并说明。该源没有公告日期和原始版本，**只供当前查询，历史 as-of 运行明确拒绝**。`profile` 提供公司介绍、行业、注册地、网站、员工数和财报币种，也只有当前资料。
+  - `cn_fundamentals view: ah_premium`：填 **A 股代码**，例如 `600036`。巨潮公司资料确定对应 H 股；腾讯同次请求两地未复权价格和 `HKDCNY`（每港元折多少人民币），计算 `(A股价 / (H股价 × 汇率) - 1) × 100`。正数表示 A 股更贵；两地价格和汇率各保留源时间，不承诺同步成交，不含费用税项。跨日期的数据或缺失/零汇率不计算；当前映射只供当天运行，不提供历史比价。
+  - 2026-12-14 实测：腾讯行情、新浪日线/名称搜索、东方财富财报/概况、招行 A/H 比价均通过。东方财富 `stock_zh_ah_spot_em` 仍被 push2 限流，未使用。港股公告、股东、分红和分析师预测尚未单独接入，继续按现有路由尝试其他数据源。
 - [x] ETF（2026-12-11 完成）：上交所 51/56/58、深交所 159 开头的代码解析为基金（`XSHG:510300`），不再当作不支持的代码拒绝。find_instrument 按名称或代码找 ETF（新浪 ETF 列表，约 1,700 只，按成交额排前）；quote 取新浪列表的行情；price_history 取新浪日线（`stock_zh_a_hist_sina`，不复权：网站只对股票复权）；cn_fundamentals 新增 `etf` 视图，给东方财富基金概况（跟踪标的、业绩比较基准、规模、管理人、费率、分红）和交易所的份额：上交所按日（`fund_etf_scale_sse`，未发布的日子 akshare 会抛 KeyError，桥里包了一层 `etf_scale_sse` 返回空表；往回找最近发布日，再算 7/30/91 天变化，申购赎回即资金进出），深交所只有当天（回测时没有）。profile 遇到 ETF 拒绝并指向 `etf` 视图。东方财富 ETF 日线（`fund_etf_hist_em`）走 push2his 被拒，新浪 `fund_etf_hist_sina` 要 80 秒，都不用。
 - [x] 公告正文（2026-12-11 完成）：上游的 `filing_section` 工具也能读 A 股公告。accession 填 filings 列出的巨潮公告 id；section 填 `full` 读全文，定期报告还可读 `mdna`（管理层讨论与分析）、`business`（公司业务概要，或管理层讨论与分析的前两部分）、`risk_factors`（可能面对的风险）、`financial_statements`（财务报告/季度财务报表）。实现：Python 子进程下载巨潮 PDF（`static.cninfo.com.cn/finalpage/<日期>/<id>.PDF`，日期从 filings 读过的列表里查，没查到就搜公司近一年公告和十年定期报告）并用 pypdf 逐页抽文字（年报约 150 页、16 秒）；TS 侧去掉每页重复的页眉页脚和页码，把 PDF 折行的句子接回去，表格保留逐行；正文缓存 6 小时。字体没有字符映射的 PDF（部分 H 股公告）抽出来是乱码，会检测出来并说明读不了，不把乱码给模型。需要在 akshare 的 Python 里装 pypdf（`pip install akshare pypdf`）。
 - [x] 财经快讯（2026-12-10 完成）：news 不带股票时合并财联社电报与华尔街见闻 A 股快讯，可用 `after` 往回翻页，回测时按 as-of 时间取。华尔街见闻至少保留 90 天，2026-06-01 已取不到。实测时的候选来源：
@@ -102,6 +108,9 @@
 
 社区情绪数据。所有结果都要标明"社区讨论，非事实数据"，模型不能只凭它下结论。调研见 `docs/research/xiaohongshu-xueqiu-github.md`。
 
-- [ ] 股票热度榜：接入 akshare 的雪球热度榜（`stock_hot_tweet_xq` / `stock_hot_follow_xq` / `stock_hot_deal_xq`）和东方财富人气榜（`stock_hot_rank_em`）。2026-12-09 实测 `stock_hot_tweet_xq` 超时，接入前先复测。
+- [x] 股票热度榜（2026-12-14 完成，cn_flows 的 `popularity` 和 `hot_rank` 视图）：东方财富人气榜（股吧读者的关注度：浏览、关注、发帖），是散户注意力，不是资金。
+  - `popularity`（个股）：过去一年逐日排名（`stock_hot_rank_detail_em`，周末也有），回测截到 as-of 日；给当日排名、较前一天/7 天/30 天变化（上升为正）、年内最好和最差、近 30 天进前 100 的天数、新晋粉丝和铁杆粉丝占比。当天的运行另加盘中最新排名（共约 5,580 只）、热门概念、读者同时在看的股票。
+  - `hot_rank`（全市场）：当前前 100 名和较昨日飙升最多的 20 只，只有当天。akshare 的 `stock_hot_rank_em` / `stock_hot_up_em` 第二步到 push2 补价格，被拒（返回非 JSON，和资金流向同一个问题）；第一步 `emappdata.eastmoney.com/stockrank/getAllCurrentList`、`getAllHisRcList` 正常，桥里自己写了只取排名的 `em_hot_list`。名字从代码表取，当天第一次要等代码表加载（约 1 分钟）。
+  - 2026-12-14 实测不用的：雪球三个榜（`stock_hot_tweet_xq` / `_follow_xq` / `_deal_xq`）都报 NetworkError（返回非 JSON，应是要登录 cookie）；百度热搜（`stock_hot_search_baidu`）能用但只有 12 条。
 - [ ] 雪球帖子内容：从 `CNQQC/xueqiu-mcp` 和 `uname-yang/pysnowball` 里选一个；都要登录 cookie（`xq_a_token`），用小号、低频访问。
 - [ ] 小红书笔记：用 `xpzouying/xiaohongshu-mcp`，主要看消费品口碑（白酒、美妆、新品）。优先级最低。不要用 MediaCrawler，它已停止维护，代码也删了。

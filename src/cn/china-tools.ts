@@ -9,6 +9,7 @@
  * akshare running they say China market data is off.
  */
 import { z } from "zod";
+import { AH_NOTES } from "../data/akshare/ah-shares.js";
 import type { ChinaExtras } from "../data/akshare/provider.js";
 import type { Capability } from "../data/capabilities.js";
 import { referenceTo } from "../tools/references.js";
@@ -54,12 +55,14 @@ function fundamentalsTool(extras: ChinaExtras | undefined) {
       "levels 1 to 3), earlier classifications, and the other stocks of its level-3 industry (its peers, for comps). " +
       "etf (for an ETF, 场内基金: codes 51, 56, 58 in Shanghai, 159 in Shenzhen): the index it tracks, its benchmark, " +
       "size, manager and fees, and its shares outstanding (份额) with their change over a week, a month and a quarter " +
-      "(Shanghai's; Shenzhen's today's only). An ETF's quote and daily bars are quote's and price_history's.",
+      "(Shanghai's; Shenzhen's today's only). An ETF's quote and daily bars are quote's and price_history's. " +
+      "ah_premium (supply the A-share symbol): cninfo's corresponding H share, both latest unadjusted prices, " +
+      "HKD/CNY and the A-share premium after converting the H price to CNY, with each source time; today only.",
     kind: "data",
     parallelSafe: true,
     input: z.object({
       symbol,
-      view: z.enum(["segments", "earnings_notices", "valuation", "industry", "etf"]),
+      view: z.enum(["segments", "earnings_notices", "valuation", "industry", "etf", "ah_premium"]),
       period: isoDate
         .optional()
         .describe("segments: the report period's end, such as 2026-06-30 (the latest announced by default)"),
@@ -81,13 +84,15 @@ function fundamentalsTool(extras: ChinaExtras | undefined) {
       const key = aShare(given);
       const source = needed(extras).fundamentals;
       const data =
-        view === "segments"
-          ? await source.segments(key, period ? { period } : {}, { signal })
-          : view === "earnings_notices"
-            ? await source.earningsNotices(key, { signal })
-            : view === "industry"
-              ? await needed(extras).industries.peers(key, { signal })
-              : await source.valuation(key, { signal });
+        view === "ah_premium"
+          ? await needed(extras).ah.premium(key, { signal })
+          : view === "segments"
+            ? await source.segments(key, period ? { period } : {}, { signal })
+            : view === "earnings_notices"
+              ? await source.earningsNotices(key, { signal })
+              : view === "industry"
+                ? await needed(extras).industries.peers(key, { signal })
+                : await source.valuation(key, { signal });
       return {
         payload: { symbol: key, view, data: data as Record<string, unknown> },
         provenance: provenanceOf(
@@ -112,6 +117,7 @@ function fundamentalsTool(extras: ChinaExtras | undefined) {
 }
 
 const FUNDAMENTALS_NOTES: Readonly<Record<string, string[]>> = {
+  ah_premium: AH_NOTES,
   segments: [
     "Segments as the company reports them (Eastmoney's 主营构成), twice a year: half-year and annual reports. Shares and margins are fractions of the period's segment revenue; segments are named as filed.",
   ],
@@ -131,6 +137,17 @@ const FUNDAMENTALS_NOTES: Readonly<Record<string, string[]>> = {
 
 function fundamentalsLines(answer: Answer): string[] {
   const data = answer.data as Record<string, unknown>;
+  if (answer.view === "ah_premium") {
+    const a = data.a as Record<string, unknown>;
+    const h = data.h as Record<string, unknown>;
+    const fx = data.fx as Record<string, unknown>;
+    return [
+      `${oneLine(String(data.name))}: A/H comparison on ${data.date}; A-share premium ${data.a_premium_percent}%`,
+      `A: ${a.key}, ${a.price} CNY (${a.time})`,
+      `H: ${h.key}, ${h.price} HKD = ${h.price_cny} CNY (${h.time})`,
+      `FX: 1 HKD = ${fx.cny_per_hkd} CNY (${fx.time})`,
+    ];
+  }
   if (answer.view === "segments") {
     const classes = (data.classifications ?? {}) as Record<string, Record<string, number | string | null>[]>;
     return [

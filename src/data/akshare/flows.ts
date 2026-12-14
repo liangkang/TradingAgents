@@ -13,12 +13,17 @@
  * - limit_pools: the market's limit-up, limit-down and broken limit-up stocks (涨停/跌停/炸板) on a
  *   trading day (Eastmoney keeps a few weeks).
  * - concepts: THS's concept boards today, by change, with their net inflow (the source's estimate).
+ * - popularity: a stock's rank by popularity among Eastmoney's stock-forum readers (人气榜) by day over a
+ *   year, so a past day's run reads it as of that day; today's run adds its latest rank, its hot concepts
+ *   and the stocks its readers look at too.
+ * - hot_rank: the market's 100 most popular stocks now, and the biggest risers since yesterday (today only).
  */
 import { marketDay } from "../../contracts/market.js";
 import { DataError } from "../errors.js";
 import { type AkshareBridge, records } from "./bridge.js";
 import { isTradingDay, tradingDayBefore } from "./calendar.js";
 import { listingOf, SOURCE } from "./listing.js";
+import type { CodeNames } from "./names.js";
 import { minutesInBeijing, numberOf } from "./prices.js";
 import { shared } from "./shared.js";
 
@@ -39,8 +44,16 @@ const BLOCKS_SHOWN = 10;
 /** Limit-up stocks shown, and concept boards shown at each end. */
 const LIMIT_UPS_SHOWN = 15;
 const CONCEPTS_SHOWN = 10;
+/** Popularity: the days of ranks shown, and the risers kept. */
+const POPULARITY_DAYS = 10;
+const RISERS_KEPT = 20;
 
-export function flows(bridge: AkshareBridge, now: () => Date, realNow: () => number = Date.now) {
+export function flows(
+  bridge: AkshareBridge,
+  now: () => Date,
+  realNow: () => number = Date.now,
+  names?: CodeNames,
+) {
   const today = shared<Record<string, unknown>[]>(KEEP_TODAY_MS, () => now().getTime());
   const past = shared<Record<string, unknown>[]>(KEEP_PAST_MS, () => now().getTime());
   const table = (
@@ -339,7 +352,165 @@ export function flows(bridge: AkshareBridge, now: () => Date, realNow: () => num
         weakest: boards.slice(-CONCEPTS_SHOWN).reverse(),
       };
     },
+
+    /**
+     * A stock's popularity rank (1 is the most popular) by day to the as-of day, with its change (places up,
+     * so a rise is positive), its best and worst of the year, and its readers' new and loyal shares; a
+     * today's run adds the latest rank, its hot concepts and the stocks its readers look at too.
+     */
+    async popularity(symbol: string, call?: { signal?: AbortSignal }) {
+      const listing = listingOf(symbol);
+      const asOf = marketDay(now());
+      const em = `${listing.venue === "XSHG" ? "SH" : "SZ"}${listing.code}`;
+      const rows = (await table("stock_hot_rank_detail_em", { symbol: em }, call?.signal))
+        .map((row) => ({
+          date: String(row.时间 ?? "").slice(0, 10),
+          rank: numberOf(row.排名),
+          new_fans: numberOf(row.新晋粉丝),
+          loyal_fans: numberOf(row.铁杆粉丝),
+        }))
+        .filter((row) => row.date && row.date <= asOf && row.rank !== null)
+        .sort((a, b) => a.date.localeCompare(b.date));
+      const latest = rows.at(-1);
+      if (!latest) {
+        throw new DataError("no_data", `Eastmoney has no popularity rank of ${listing.key} to ${asOf}`, {
+          source: SOURCE,
+        });
+      }
+      const rankBefore = (days: number) => {
+        const day = addDays(latest.date, -days);
+        return rows.findLast((row) => row.date <= day);
+      };
+      const change = (then: { rank: number | null } | undefined) =>
+        then?.rank != null ? (then.rank as number) - (latest.rank as number) : null;
+      const year = rows.filter((row) => row.date > addDays(latest.date, -365));
+      const best = year.reduce((a, b) => ((b.rank as number) < (a.rank as number) ? b : a));
+      const worst = year.reduce((a, b) => ((b.rank as number) > (a.rank as number) ? b : a));
+      const percent = (share: number | null) => (share === null ? null : Math.round(share * 1000) / 10);
+      const today = live() ? await todaysPopularity(em, call?.signal) : undefined;
+      return {
+        as_of: asOf,
+        date: latest.date,
+        rank: latest.rank,
+        places_up_1_day: change(rows.at(-2)),
+        places_up_7_days: change(rankBefore(7)),
+        places_up_30_days: change(rankBefore(30)),
+        best_of_year: { rank: best.rank, date: best.date },
+        worst_of_year: { rank: worst.rank, date: worst.date },
+        days_in_top_100_of_30: rows.filter(
+          (row) => row.date > addDays(latest.date, -30) && (row.rank as number) <= 100,
+        ).length,
+        new_fans_percent: percent(latest.new_fans),
+        loyal_fans_percent: percent(latest.loyal_fans),
+        days: rows.slice(-POPULARITY_DAYS).map((row) => ({ date: row.date, rank: row.rank })),
+        ...(today ?? {}),
+      };
+    },
+
+    /** The market's 100 most popular stocks now, and the biggest risers since yesterday: today's only. */
+    async hotRank(call?: { signal?: AbortSignal }) {
+      const asOf = marketDay(now());
+      if (!live()) {
+        throw new DataError(
+          "invalid",
+          `the market's popularity list is served for today only (this run is as of ${asOf}); a stock's own rank by day is view popularity`,
+          { source: SOURCE, retry: "change_request" },
+        );
+      }
+      const [current, rising] = await Promise.all([
+        table("em_hot_list", { kind: "current" }, call?.signal),
+        table("em_hot_list", { kind: "rising" }, call?.signal),
+      ]);
+      if (!current.length) {
+        throw new DataError("no_data", "Eastmoney's popularity list is empty now", {
+          source: SOURCE,
+          retry: "later",
+        });
+      }
+      // A list of codes is no use unnamed: the code list is waited for (loaded once a day, at the start).
+      const known = await names?.get(call?.signal).catch(() => undefined);
+      const stock = (row: Record<string, unknown>) => {
+        const sc = String(row.sc ?? "");
+        const code = sc.slice(2);
+        return { code, exchange: exchangeOf(sc), name: known?.get(code) ?? null };
+      };
+      return {
+        as_of: asOf,
+        top: current
+          .map((row) => ({
+            rank: numberOf(row.rk),
+            ...stock(row),
+            places_up_since_yesterday: numberOf(row.hisRc),
+          }))
+          .filter((row) => row.rank !== null && row.code)
+          .sort((a, b) => (a.rank as number) - (b.rank as number)),
+        risers: rising
+          .map((row) => ({
+            ...stock(row),
+            rank: numberOf(row.rk),
+            places_up_since_yesterday: numberOf(row.hrc),
+            riser_rank: numberOf(row.hrcrk),
+          }))
+          .filter((row) => row.riser_rank !== null && row.code)
+          .sort((a, b) => (a.riser_rank as number) - (b.riser_rank as number))
+          .slice(0, RISERS_KEPT),
+      };
+    },
   };
+
+  /** Today's: the latest rank (with the market's count), hot concepts, stocks read with it. */
+  async function todaysPopularity(em: string, signal?: AbortSignal) {
+    const [latest, concepts, related, known] = await Promise.allSettled([
+      table("stock_hot_rank_latest_em", { symbol: em }, signal),
+      table("stock_hot_keyword_em", { symbol: em }, signal),
+      table("stock_hot_rank_relate_em", { symbol: em }, signal),
+      names ? names.get(signal) : Promise.reject(new Error("no names")),
+    ]);
+    const nameOf = (code: string) =>
+      (known.status === "fulfilled" ? known.value.get(code) : undefined) ?? null;
+    const item = (name: string) =>
+      latest.status === "fulfilled" ? latest.value.find((row) => row.item === name)?.value : undefined;
+    return {
+      ...(latest.status === "fulfilled"
+        ? {
+            latest: {
+              time: String(item("calcTime") ?? "") || null,
+              rank: numberOf(item("rank")),
+              of_stocks: numberOf(item("marketAllCount")),
+              places_up_since_last: numberOf(item("rankChange")),
+              places_up_since_yesterday: numberOf(item("hisRankChange")),
+            },
+          }
+        : {}),
+      ...(concepts.status === "fulfilled"
+        ? {
+            hot_concepts: concepts.value.map((row) => ({
+              name: String(row.概念名称 ?? ""),
+              heat: numberOf(row.热度),
+            })),
+          }
+        : {}),
+      ...(related.status === "fulfilled"
+        ? {
+            read_with: related.value.map((row) => {
+              const sc = String(row.相关股票代码 ?? "");
+              return {
+                code: sc.slice(2),
+                name: nameOf(sc.slice(2)),
+                change_percent: numberOf(row.涨跌幅),
+              };
+            }),
+          }
+        : {}),
+    };
+  }
+}
+
+/** The exchange of an Eastmoney code (SH600519): Beijing's codes (92, 8, 4) come as SZ there. */
+function exchangeOf(sc: string): "SH" | "SZ" | "BJ" {
+  const code = sc.slice(2);
+  if (/^(92|8|4)/.test(code)) return "BJ";
+  return sc.startsWith("SH") ? "SH" : "SZ";
 }
 
 /** The trading day before `day`: the calendar's, or the weekday before when it is not loaded. */

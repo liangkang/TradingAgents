@@ -78,6 +78,12 @@ export const ALLOWED_FUNCTIONS = [
   "fund_etf_category_sina",
   "fund_overview_em",
   "fund_etf_scale_szse",
+  // Eastmoney's popularity (人气榜, from its stock forum's readers): a stock's daily rank over a year, its
+  // latest, its hot concepts and the stocks its readers look at too.
+  "stock_hot_rank_detail_em",
+  "stock_hot_rank_latest_em",
+  "stock_hot_keyword_em",
+  "stock_hot_rank_relate_em",
   "stock_industry_clf_hist_sw",
   // The fork's own requests, not akshare's (EXTRAS in the script): Wallstreetcn's flash news and economic
   // calendar, Shenwan's industry names, an announcement's text from cninfo's PDF (with pypdf). They go out
@@ -89,6 +95,17 @@ export const ALLOWED_FUNCTIONS = [
   // akshare's fund_etf_scale_sse, with a day the SSE did not publish (a weekend, a holiday, today before
   // its table is out) an empty table, not a KeyError.
   "etf_scale_sse",
+  // Eastmoney's popularity lists (the top 100 now, and the biggest risers since yesterday) without the
+  // prices akshare adds from push2, which refuses Python's requests (stock_hot_rank_em fails on it).
+  "em_hot_list",
+  // Hong Kong: Sina's bars, Eastmoney's company and statements; the fork supplies single quotes,
+  // name suggestions and report metadata (the financial currency is often CNY rather than HKD).
+  "stock_hk_hist_sina",
+  "stock_hk_company_profile_em",
+  "stock_financial_hk_report_em",
+  "hk_report_meta",
+  "hk_search",
+  "tx_quotes",
 ] as const;
 
 export type AllowedFunction = (typeof ALLOWED_FUNCTIONS)[number];
@@ -269,8 +286,66 @@ def etf_scale_sse(date):
     except KeyError:
         return pandas.DataFrame(columns=["基金代码", "基金简称", "统计日期", "基金份额"])
 
+def em_hot_list(kind="current"):
+    import requests, pandas
+    paths = {"current": "getAllCurrentList", "rising": "getAllHisRcList"}
+    if kind not in paths:
+        raise ValueError("kind is current or rising")
+    reply = requests.post("https://emappdata.eastmoney.com/stockrank/" + paths[kind], timeout=30,
+                          json={"appId": "appId01", "globalId": "786e4c21-70dc-435a-93bb-38", "marketType": "",
+                                "pageNo": 1, "pageSize": 100})
+    reply.raise_for_status()
+    return pandas.DataFrame(reply.json().get("data") or [])
+
+def tx_quotes(symbols):
+    import re, requests
+    if not isinstance(symbols, list) or not 1 <= len(symbols) <= 10 or any(
+        not isinstance(s, str) or not re.fullmatch(r"hk[0-9]{5}|s[hz][0-9]{6}|whHKDCNY", s) for s in symbols
+    ):
+        raise ValueError("one to ten Tencent HK, Shanghai, Shenzhen or HKDCNY symbols")
+    reply = requests.get("https://qt.gtimg.cn/q=" + ",".join(symbols), timeout=20)
+    reply.raise_for_status()
+    reply.encoding = "gb18030"
+    return {name: value.split("~") for name, value in re.findall(r'v_([A-Za-z0-9]+)="([^"]*)"', reply.text)
+            if name in symbols}
+
+def hk_search(query):
+    import re, requests
+    from urllib.parse import quote
+    if not isinstance(query, str) or not 1 <= len(query) <= 80:
+        raise ValueError("query is one to eighty characters")
+    reply = requests.get("https://suggest3.sinajs.cn/suggest/type=31&key=" + quote(query, safe="") +
+                         "&name=suggestdata", timeout=20)
+    reply.raise_for_status()
+    reply.encoding = "gb18030"
+    match = re.search(r'="([^"]*)"', reply.text)
+    rows = []
+    for entry in (match.group(1) if match else "").split(";"):
+        fields = entry.split(",")
+        if len(fields) >= 5 and fields[1] == "31" and re.fullmatch(r"[0-9]{5}", fields[2]):
+            rows.append([fields[2], fields[4]])
+    return {"columns": ["code", "name"], "rows": rows}
+
+def hk_report_meta(symbol):
+    import re, requests, pandas
+    if not re.fullmatch(r"[0-9]{5}", str(symbol)):
+        raise ValueError("symbol is a five-digit Hong Kong code")
+    reply = requests.get("https://datacenter.eastmoney.com/securities/api/data/v1/get", timeout=20,
+                         params={"reportName": "RPT_CUSTOM_HKSK_APPFN_CASHFLOW_SUMMARY",
+                                 "columns": "SECUCODE,SECURITY_CODE,SECURITY_NAME_ABBR,START_DATE,REPORT_DATE,"
+                                            "FISCAL_YEAR,CURRENCY,ACCOUNT_STANDARD,REPORT_TYPE",
+                                 "filter": '(SECUCODE="' + symbol + '.HK")', "source": "F10", "client": "PC"})
+    reply.raise_for_status()
+    payload = reply.json()
+    if not payload.get("success"):
+        raise RuntimeError("Eastmoney's Hong Kong report metadata did not answer")
+    data = (payload.get("result") or {}).get("data") or []
+    return pandas.DataFrame(data[0].get("REPORT_LIST") or []) if data else pandas.DataFrame()
+
 EXTRAS = {"wscn_lives": wscn_lives, "wscn_calendar": wscn_calendar, "sw_industry_names": sw_industry_names,
-          "cninfo_pdf_pages": cninfo_pdf_pages, "etf_scale_sse": etf_scale_sse}
+          "cninfo_pdf_pages": cninfo_pdf_pages, "etf_scale_sse": etf_scale_sse,
+          "em_hot_list": em_hot_list, "tx_quotes": tx_quotes, "hk_search": hk_search,
+          "hk_report_meta": hk_report_meta}
 
 allowed = set(json.loads(sys.argv[1]))
 write({"ready": True, "version": getattr(akshare, "__version__", None)})

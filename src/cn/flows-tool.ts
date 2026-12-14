@@ -14,9 +14,13 @@ import { defineTool } from "../tools/tool.js";
 import { amount, oneLine, provenanceOf, roomIn, shownOf, symbol } from "../tools/tool-text.js";
 import { ANSWER, type Answer, aShare, needed } from "./tool-parts.js";
 
-const STOCK_VIEWS = ["margin", "fund_flow", "dragon_tiger", "block_trades"] as const;
-const MARKET_VIEWS = ["limit_pools", "concepts"] as const;
+const STOCK_VIEWS = ["margin", "fund_flow", "dragon_tiger", "block_trades", "popularity"] as const;
+const MARKET_VIEWS = ["limit_pools", "concepts", "hot_rank"] as const;
 const MARKET = "CN market";
+
+/** Said of popularity: what it measures, and what not to make of it. */
+const POPULARITY =
+  "Popularity (人气榜) is Eastmoney's rank of a stock by its stock-forum readers' attention (views, follows, posts): retail attention, not money. A stock rising fast in it is often one already moving; crowded attention can mark a top as well as a start. Weigh it with prices and flows.";
 
 /** Said of every estimate: the label agreed for source-estimated data (docs/cn-market.md). */
 const ESTIMATED =
@@ -30,15 +34,20 @@ export function flowsTool(extras: ChinaExtras | undefined) {
       "required): margin, financing and short balances by day from the exchange (融资融券); fund_flow, net " +
       "inflow by order size by day (资金流向, the source's estimate); dragon_tiger, the days it was on the " +
       "exchange's list of abnormal moves (龙虎榜), why, and the seats that bought and sold most; block_trades, " +
-      "block trades (大宗交易) with their premium or discount and who bought. For the market (no symbol): " +
-      "limit_pools, the limit-up, limit-down and broken limit-up stocks of a session (涨停/跌停/炸板) with the " +
-      "longest streaks and the industries; concepts, today's strongest and weakest concept boards (概念板块) " +
-      "with their net inflow.",
+      "block trades (大宗交易) with their premium or discount and who bought; popularity, its rank among " +
+      "retail investors' attention by day (Eastmoney's 人气榜: its change over a day, a week and a month, its " +
+      "best and worst of the year; today, its hot concepts and the stocks read with it). For the market (no " +
+      "symbol): limit_pools, the limit-up, limit-down and broken limit-up stocks of a session (涨停/跌停/炸板) " +
+      "with the longest streaks and the industries; concepts, today's strongest and weakest concept boards " +
+      "(概念板块) with their net inflow; hot_rank, the 100 stocks retail investors watch most now and the " +
+      "biggest risers since yesterday (today only).",
     kind: "data",
     parallelSafe: true,
     input: z.object({
       view: z.enum([...STOCK_VIEWS, ...MARKET_VIEWS]),
-      symbol: symbol.optional().describe("the A-share, for margin, fund_flow, dragon_tiger and block_trades"),
+      symbol: symbol
+        .optional()
+        .describe("the A-share, for margin, fund_flow, dragon_tiger, block_trades and popularity"),
     }),
     output: ANSWER,
     async run({ symbol: given, view }, { signal }) {
@@ -61,9 +70,13 @@ export function flowsTool(extras: ChinaExtras | undefined) {
               ? await source.dragonTiger(key, call)
               : view === "block_trades"
                 ? await source.blockTrades(key, call)
-                : view === "limit_pools"
-                  ? await source.limitPools(call)
-                  : await source.concepts(call);
+                : view === "popularity"
+                  ? await source.popularity(key, call)
+                  : view === "limit_pools"
+                    ? await source.limitPools(call)
+                    : view === "hot_rank"
+                      ? await source.hotRank(call)
+                      : await source.concepts(call);
       return {
         payload: { symbol: key, view, data: data as unknown as Record<string, unknown> },
         provenance: provenanceOf(
@@ -99,6 +112,10 @@ const FLOWS_NOTES: Readonly<Record<string, string[]>> = {
     "Limit pools (涨停/跌停/炸板股池, Eastmoney) for one session; during a session they change. sealed_percent is the limit-ups still sealed among those that touched the limit. streak is consecutive limit-up sessions (连板).",
   ],
   concepts: [`Concept boards (概念板块) from THS, today's. Net inflow: ${ESTIMATED}`],
+  popularity: [
+    `${POPULARITY} The rank is by day (weekends too); places up is how many places it rose (negative: fell). New and loyal are the shares of its readers who came lately (新晋粉丝) and who stay (铁杆粉丝).`,
+  ],
+  hot_rank: [`${POPULARITY} Today's list, as it stands now. quote gives their prices.`],
 };
 
 function flowsLines(answer: Answer): string[] {
@@ -106,6 +123,51 @@ function flowsLines(answer: Answer): string[] {
   const rows = (name: string) => (data[name] ?? []) as Record<string, unknown>[];
   const money = (value: unknown) => `${amount(value as number | null)} CNY`;
   switch (answer.view) {
+    case "popularity": {
+      const latest = data.latest as Record<string, unknown> | undefined;
+      const up = (places: unknown) =>
+        places === null || places === undefined ? "?" : `${Number(places) > 0 ? "+" : ""}${places}`;
+      const best = data.best_of_year as Record<string, unknown>;
+      const worst = data.worst_of_year as Record<string, unknown>;
+      const concepts = rows("hot_concepts");
+      const readWith = rows("read_with");
+      return [
+        `${answer.symbol}: popularity rank ${data.rank} on ${data.date} (1 is the most watched); places up ${up(data.places_up_1_day)} over a day, ${up(data.places_up_7_days)} over a week, ${up(data.places_up_30_days)} over a month; year's best ${best.rank} (${best.date}), worst ${worst.rank} (${worst.date}); in the top 100 on ${data.days_in_top_100_of_30} of the last 30 days; readers new ${data.new_fans_percent ?? "?"}%, loyal ${data.loyal_fans_percent ?? "?"}%`,
+        ...(latest
+          ? [
+              `now (${latest.time ?? "?"}): rank ${latest.rank ?? "?"} of ${latest.of_stocks ?? "?"} stocks, places up ${up(latest.places_up_since_last)} since the last count, ${up(latest.places_up_since_yesterday)} since yesterday`,
+            ]
+          : []),
+        ...(concepts.length
+          ? [
+              `hot concepts: ${concepts.map((one) => `${oneLine(String(one.name))} (${one.heat ?? "?"})`).join(", ")}`,
+            ]
+          : []),
+        ...(readWith.length
+          ? [
+              `read with it: ${readWith.map((one) => `${one.name ?? one.code} ${one.change_percent ?? "?"}%`).join(", ")}`,
+            ]
+          : []),
+        `by day: ${rows("days")
+          .map((day) => `${day.date} ${day.rank}`)
+          .join(", ")}`,
+      ];
+    }
+    case "hot_rank": {
+      const named = (one: Record<string, unknown>) =>
+        `${one.name ?? "?"} (${one.code}${one.exchange === "BJ" ? ", Beijing" : ""})`;
+      const up = (places: unknown) =>
+        places === null || places === undefined ? "?" : `${Number(places) > 0 ? "+" : ""}${places}`;
+      return [
+        `China's most watched stocks now (Eastmoney's 人气榜, ${data.as_of}): rank, name, places up since yesterday`,
+        ...rows("top").map((one) => `${one.rank}. ${named(one)} ${up(one.places_up_since_yesterday)}`),
+        "Biggest risers since yesterday:",
+        ...rows("risers").map(
+          (one) =>
+            `${one.riser_rank}. ${named(one)} now ${one.rank ?? "?"}, ${up(one.places_up_since_yesterday)} places`,
+        ),
+      ];
+    }
     case "margin":
       return [
         `${answer.symbol}: margin trading (${data.exchange}) before ${data.as_of}; financing balance ${data.financing_balance_change_percent ?? "?"}% over the days shown`,

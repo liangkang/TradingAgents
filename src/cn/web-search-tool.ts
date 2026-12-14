@@ -33,6 +33,10 @@ export const SEARCHES_PER_AGENT = 5;
 /** What the data tools serve, by the words a query asks it with, and the tools to use instead. */
 const SERVED: readonly { words: RegExp; tools: string }[] = [
   {
+    words: /A\s*\/\s*H|AH股|A股溢价|H股折价|港股比价/i,
+    tools: "cn_fundamentals (view ah_premium; supply the A-share symbol)",
+  },
+  {
     words: /股价|行情|收盘价|开盘价|涨跌幅|涨幅|跌幅|K线|成交量|成交额|换手率/i,
     tools: "quote and price_history",
   },
@@ -48,7 +52,10 @@ const SERVED: readonly { words: RegExp; tools: string }[] = [
   { words: /年报|半年报|季报|一季报|三季报|业绩预告|业绩快报/, tools: "filings and filing_section" },
   { words: /分红|派息|送转|除权|除息/, tools: "corporate_actions" },
   { words: /十大股东|股东户数|持股比例|机构持仓/, tools: "ownership" },
-  { words: /龙虎榜|资金流向|主力资金|北向资金|融资融券|大宗交易|涨停|跌停/, tools: "cn_flows" },
+  {
+    words: /龙虎榜|资金流向|主力资金|北向资金|融资融券|大宗交易|涨停|跌停|人气榜|人气排名|热度排名/,
+    tools: "cn_flows",
+  },
   { words: /CPI|PPI|PMI|GDP|社融|M2|LPR|国债收益率|SHIBOR/i, tools: "macro_series" },
 ];
 /** What search is for: a query asking one of these is let through though it names served data. */

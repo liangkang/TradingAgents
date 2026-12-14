@@ -27,7 +27,9 @@ import { z } from "zod";
 import { message } from "../contracts/index.js";
 import { actionNotes } from "../data/akshare/actions.js";
 import { type Announced, CNINFO_CATEGORIES, filingNotes } from "../data/akshare/filings.js";
+import { HK_STATEMENT_NOTES } from "../data/akshare/hk-financials.js";
 import type { TopHolder } from "../data/akshare/holders.js";
+import { hongKongListing } from "../data/akshare/hong-kong.js";
 import { chinaInstrument } from "../data/akshare/listing.js";
 import { CHINA_SERIES_KEYS, macroNotes } from "../data/akshare/macro.js";
 import { CHINA_VIEWS, marketNotes } from "../data/akshare/markets.js";
@@ -59,10 +61,22 @@ import { chinaTools } from "./china-tools.js";
 
 /** Per tool: upstream's words, and what they become. */
 export const DESCRIPTION_PATCHES: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  find_instrument: [
+    [
+      "A US stock's ticker works in those tools as it is.",
+      "China A-shares use six-digit codes; Hong Kong stocks can be found by Chinese or English name or code (腾讯, 00700). Hong Kong keys such as XHKG:0700 work in quote, price_history, profile and statements. A US stock's ticker works in those tools as it is.",
+    ],
+  ],
+  quote: [
+    [
+      "a US-listed security (price, day ",
+      "an A-share, a Hong Kong stock (XHKG:0700 or 0700.HK; HKD, possibly delayed, with the source time), or a US-listed security (price, day ",
+    ],
+  ],
   statements: [
     [
       "One financial statement of a US-listed company from its SEC filings, newest period first, each value with the filing it comes from.",
-      "One financial statement of a company, newest period first, each value with the report it comes from: China A-shares (the default market) from their periodic reports, with line names in Chinese as filed and values in CNY; US-listed companies from their SEC filings. For an A-share, period_type cumulative gives the reports as filed (a third-quarter report, 三季报, is January to September); quarterly gives each quarter's own three months.",
+      "One financial statement of a company, newest period first, each value with the report it comes from: China A-shares (the default market) from their periodic reports, with line names in Chinese as filed and values in CNY; Hong Kong stocks (XHKG:0700 or 0700.HK), current queries only, in each report's financial currency. For Hong Kong income and cash flow, use annual or cumulative (as filed, often half-year); quarterly is not derived. US-listed companies come from their SEC filings. For an A-share, cumulative gives the reports as filed (a third-quarter report, 三季报, is January to September); quarterly gives each quarter's own three months.",
     ],
   ],
   prediction_markets: [
@@ -86,7 +100,7 @@ export const DESCRIPTION_PATCHES: Readonly<Record<string, readonly (readonly [st
   profile: [
     [
       "What a US-listed company is and its current key figures:",
-      "What a company is (China A-shares, the default market, or a US-listed company) and its current key figures:",
+      "What a company is (China A-shares, the default market; Hong Kong stocks, such as XHKG:0700; or a US-listed company) and its current key figures:",
     ],
   ],
   corporate_actions: [
@@ -116,7 +130,7 @@ export const DESCRIPTION_PATCHES: Readonly<Record<string, readonly (readonly [st
   price_history: [
     [
       "(a US-listed security, a futures contract, a crypto pair or a price series), oldest first; security prices are adjusted for splits and dividends.",
-      "(an A-share, the default market, or a US-listed security, a futures contract, a crypto pair or a price series), oldest first; security prices are adjusted for splits and dividends (an A-share's by `adjust`).",
+      "(an A-share, the default market, a Hong Kong stock such as XHKG:0700, or a US-listed security, a futures contract, a crypto pair or a price series), oldest first; security prices are adjusted for splits and dividends (A-share and Hong Kong prices by `adjust`).",
     ],
   ],
   markets: [
@@ -281,7 +295,7 @@ function priceHistoryAgain(tool: Tool): Tool {
       .enum(["forward", "backward", "none"])
       .optional()
       .describe(
-        "A-shares only: forward (前复权, the default: today's prices, the past scaled for dividends and splits), backward (后复权), or none (as traded)",
+        "A-shares and Hong Kong stocks: forward (前复权, the default), backward (后复权), or none (as traded)",
       ),
   });
   const run = tool.run;
@@ -291,10 +305,10 @@ function priceHistoryAgain(tool: Tool): Tool {
     async run(given, context) {
       const { symbol, adjust } = given as { symbol: string; adjust?: Adjust };
       if (!adjust) return run(given, context);
-      if (!chinaInstrument(symbol)) {
+      if (!hongKongListing(symbol) && !chinaInstrument(symbol)) {
         throw new DataError(
           "invalid",
-          "adjust is for A-shares; other securities are adjusted by their source",
+          "adjust is for A-shares and Hong Kong stocks; other securities are adjusted by their source",
           {
             source: "price_history",
             retry: "change_request",
@@ -373,7 +387,9 @@ function statementsAgain(tool: Tool): Tool {
     period_type: z
       .enum(["quarterly", "annual", "cumulative"])
       .default("quarterly")
-      .describe("cumulative: A-shares only, each report as filed, from January 1 to its period end"),
+      .describe(
+        "cumulative: A-share and Hong Kong reports as filed, from their fiscal start to the period end",
+      ),
   });
   const run = tool.run;
   return {
@@ -385,14 +401,39 @@ function statementsAgain(tool: Tool): Tool {
         statement: StatementKind;
         period_type: "quarterly" | "annual" | "cumulative";
       };
-      if (period_type === "cumulative" && !chinaInstrument(symbol)) {
-        throw new DataError("invalid", "period_type cumulative is for A-shares; use quarterly or annual", {
-          source: "statements",
-          retry: "never",
-        });
+      const hk = hongKongListing(symbol);
+      if (period_type === "cumulative" && !hk && !chinaInstrument(symbol)) {
+        throw new DataError(
+          "invalid",
+          "period_type cumulative is for A-shares and Hong Kong stocks; use quarterly or annual",
+          {
+            source: "statements",
+            retry: "never",
+          },
+        );
       }
       const answer = await run(given, context);
       if (answer.provenance.source !== "akshare") return answer;
+      if (hk) {
+        const payload = answer.payload as { periods?: { end: string; label: string }[] };
+        return {
+          ...answer,
+          payload: {
+            ...payload,
+            periods: payload.periods?.map((period) => ({
+              ...period,
+              label:
+                period_type === "annual"
+                  ? `fiscal year ending ${period.end}`
+                  : `report ending ${period.end}, as filed`,
+            })),
+          },
+          provenance: {
+            ...answer.provenance,
+            notes: [...(answer.provenance.notes ?? []), ...HK_STATEMENT_NOTES],
+          },
+        };
+      }
       const payload = answer.payload as { periods?: { end: string; label: string }[] };
       return {
         ...answer,

@@ -5,6 +5,7 @@ import type { AkshareBridge } from "../../src/data/akshare/bridge.ts";
 import { setTradingDays } from "../../src/data/akshare/calendar.ts";
 import { events } from "../../src/data/akshare/events.ts";
 import { flows } from "../../src/data/akshare/flows.ts";
+import type { CodeNames } from "../../src/data/akshare/names.ts";
 
 // 2026-12-09, 10:00 Beijing: a Wednesday session in progress.
 const clock = () => new Date("2026-12-09T02:00:00Z");
@@ -134,6 +135,106 @@ describe("cn_flows data", () => {
     const { bridge } = bridgeOf(() => ({ columns: [], rows: [] }));
     const later = () => new Date("2026-12-20T02:00:00Z").getTime();
     await expect(flows(bridge, clock, later).concepts()).rejects.toMatchObject({ kind: "invalid" });
+  });
+});
+
+describe("popularity (人气榜)", () => {
+  const names = {
+    get: async () =>
+      new Map([
+        ["001309", "德明利"],
+        ["000158", "常山北明"],
+        ["603986", "兆易创新"],
+      ]),
+    peek: () => undefined,
+  } as unknown as CodeNames;
+  // Ranks by day, weekends too: a rise is a smaller number.
+  const detail = {
+    columns: ["时间", "排名", "证券代码", "新晋粉丝", "铁杆粉丝"],
+    rows: [
+      ["2026-11-01", 900, "SZ001309", 0.3, 0.7],
+      ["2026-11-09", 400, "SZ001309", 0.3, 0.7],
+      ["2026-12-02", 50, "SZ001309", 0.25, 0.75],
+      ["2026-12-08", 120, "SZ001309", 0.24, 0.76],
+      ["2026-12-09", 80, "SZ001309", 0.2357, 0.7643],
+      ["2026-12-10", 10, "SZ001309", 0.2, 0.8],
+    ],
+  };
+  const answers = (fn: string, args: Record<string, unknown>): Table | Error => {
+    if (fn === "stock_hot_rank_detail_em") return args.symbol === "SZ001309" ? detail : new Error("no");
+    if (fn === "stock_hot_rank_latest_em")
+      return {
+        columns: ["item", "value"],
+        rows: [
+          ["calcTime", "2026-12-09 10:00:00"],
+          ["rank", 75],
+          ["marketAllCount", 5582],
+          ["rankChange", 5],
+          ["hisRankChange", 45],
+        ],
+      };
+    if (fn === "stock_hot_keyword_em") return { columns: ["概念名称", "热度"], rows: [["存储芯片", 263]] };
+    if (fn === "stock_hot_rank_relate_em")
+      return { columns: ["相关股票代码", "涨跌幅"], rows: [["SH603986", 7.55]] };
+    if (fn === "em_hot_list")
+      return args.kind === "current"
+        ? {
+            columns: ["sc", "rk", "rc", "hisRc"],
+            rows: [
+              ["SH600797", 2, 0, -1],
+              ["SZ000158", 1, 0, 8],
+            ],
+          }
+        : { columns: ["sc", "rk", "hrc", "hrcrk"], rows: [["SZ920906", 510, 5031, 1]] };
+    return new Error(`no ${fn}`);
+  };
+
+  test("a stock's rank to the as-of day, never after, with its changes, the year's best and worst", async () => {
+    const { bridge } = bridgeOf(answers);
+    const answer = await flows(bridge, clock, realNow, names).popularity("001309");
+    expect(answer).toMatchObject({
+      date: "2026-12-09",
+      rank: 80,
+      places_up_1_day: 40,
+      places_up_7_days: -30,
+      places_up_30_days: 320,
+      best_of_year: { rank: 50, date: "2026-12-02" },
+      worst_of_year: { rank: 900, date: "2026-11-01" },
+      days_in_top_100_of_30: 2,
+      new_fans_percent: 23.6,
+      loyal_fans_percent: 76.4,
+    });
+    expect(answer.days.at(-1)).toEqual({ date: "2026-12-09", rank: 80 });
+    expect(answer).toMatchObject({
+      latest: { rank: 75, of_stocks: 5582, places_up_since_yesterday: 45 },
+      hot_concepts: [{ name: "存储芯片", heat: 263 }],
+      read_with: [{ code: "603986", name: "兆易创新", change_percent: 7.55 }],
+    });
+  });
+
+  test("a past day's run has the ranks to that day only, and nothing of today's", async () => {
+    const { bridge, asked } = bridgeOf(answers);
+    const later = () => new Date("2026-12-20T02:00:00Z").getTime();
+    const answer = await flows(bridge, clock, later, names).popularity("001309");
+    expect(answer.rank).toBe(80);
+    expect(answer).not.toHaveProperty("latest");
+    expect(asked.map((one) => one.fn)).toEqual(["stock_hot_rank_detail_em"]);
+  });
+
+  test("the market's list: today's, named, by rank; a past run is refused", async () => {
+    const { bridge } = bridgeOf(answers);
+    const answer = await flows(bridge, clock, realNow, names).hotRank();
+    expect(answer.top.map((one) => [one.rank, one.name])).toEqual([
+      [1, "常山北明"],
+      [2, null],
+    ]);
+    expect(answer.risers[0]).toMatchObject({
+      code: "920906",
+      exchange: "BJ",
+      places_up_since_yesterday: 5031,
+    });
+    const later = () => new Date("2026-12-20T02:00:00Z").getTime();
+    await expect(flows(bridge, clock, later, names).hotRank()).rejects.toMatchObject({ kind: "invalid" });
   });
 });
 

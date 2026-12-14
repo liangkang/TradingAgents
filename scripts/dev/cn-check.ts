@@ -196,6 +196,27 @@ const CHECKS: Check[] = [
   { label: "cn_flows block_trades", tool: "cn_flows", input: { symbol: "688981", view: "block_trades" } },
   { label: "cn_flows limit_pools", tool: "cn_flows", input: { view: "limit_pools" } },
   { label: "cn_flows concepts", tool: "cn_flows", input: { view: "concepts" } },
+  { label: "cn_flows popularity", tool: "cn_flows", input: { symbol: "001309", view: "popularity" } },
+  { label: "cn_flows hot_rank", tool: "cn_flows", input: { view: "hot_rank" } },
+  { label: "Hong Kong search", tool: "find_instrument", input: { query: "腾讯" } },
+  { label: "Hong Kong quote", tool: "quote", input: { symbols: ["XHKG:0700"] } },
+  {
+    label: "Hong Kong history",
+    tool: "price_history",
+    input: {
+      symbol: "0700.HK",
+      period: "5d",
+      end: new Date().toISOString().slice(0, 10),
+      adjust: "none",
+    },
+  },
+  {
+    label: "Hong Kong statements",
+    tool: "statements",
+    input: { symbol: "XHKG:0700", statement: "income_statement", period_type: "cumulative", periods: 2 },
+  },
+  { label: "Hong Kong profile", tool: "profile", input: { symbol: "XHKG:0700" } },
+  { label: "A/H premium", tool: "cn_fundamentals", input: { symbol: "600036", view: "ah_premium" } },
 ];
 
 const only = process.argv[2];
