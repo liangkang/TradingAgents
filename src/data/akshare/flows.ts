@@ -11,15 +11,20 @@
  *   seats that bought and sold most on the latest of them (Eastmoney).
  * - block_trades: block trades (大宗交易) in the stock, with their premium or discount to the close.
  * - limit_pools: the market's limit-up, limit-down and broken limit-up stocks (涨停/跌停/炸板) on a
- *   trading day (Eastmoney keeps a few weeks).
+ *   trading day: THS's when its key is set (a year of sessions, with each limit-up's reason and the share
+ *   of each streak promoted; src/data/hithink/), else Eastmoney's (a few weeks).
  * - concepts: THS's concept boards today, by change, with their net inflow (the source's estimate).
  * - popularity: a stock's rank by popularity among Eastmoney's stock-forum readers (人气榜) by day over a
  *   year, so a past day's run reads it as of that day; today's run adds its latest rank, its hot concepts
  *   and the stocks its readers look at too.
  * - hot_rank: the market's 100 most popular stocks now, and the biggest risers since yesterday (today only).
+ * - moves: a stock's abnormal moves in the last 30 days, each explained (异动解读, THS's, with its key only).
  */
 import { marketDay } from "../../contracts/market.js";
 import { DataError } from "../errors.js";
+import { HITHINK_KEY_ENV, thsCode } from "../hithink/client.js";
+import type { hithinkLimits } from "../hithink/limits.js";
+import type { hithinkNews } from "../hithink/news.js";
 import { type AkshareBridge, records } from "./bridge.js";
 import { isTradingDay, tradingDayBefore } from "./calendar.js";
 import { listingOf, SOURCE } from "./listing.js";
@@ -48,14 +53,20 @@ const CONCEPTS_SHOWN = 10;
 const POPULARITY_DAYS = 10;
 const RISERS_KEPT = 20;
 
+/** THS's sources (src/data/hithink/), when its key is set. */
+export type ThsFlows = { limits: ReturnType<typeof hithinkLimits>; news: ReturnType<typeof hithinkNews> };
+
 export function flows(
   bridge: AkshareBridge,
   now: () => Date,
   realNow: () => number = Date.now,
   names?: CodeNames,
+  ths?: ThsFlows,
 ) {
   const today = shared<Record<string, unknown>[]>(KEEP_TODAY_MS, () => now().getTime());
   const past = shared<Record<string, unknown>[]>(KEEP_PAST_MS, () => now().getTime());
+  const thsToday = shared<unknown>(KEEP_TODAY_MS, () => now().getTime());
+  const thsPast = shared<unknown>(KEEP_PAST_MS, () => now().getTime());
   const table = (
     fn: Parameters<AkshareBridge["call"]>[0],
     args: Record<string, unknown>,
@@ -265,6 +276,21 @@ export function flows(
       // A session's pools settle at its close (15:00 Beijing).
       const real = new Date(realNow());
       const settled = day < marketDay(real) || minutesInBeijing(real) >= 15 * 60 + 5;
+      // THS's first, when its key is set: a year of sessions, and each limit-up's reason. Eastmoney's if it fails.
+      let thsFailed: string | undefined;
+      if (ths) {
+        try {
+          const pools = (await (settled ? thsPast : thsToday)(
+            `pools/${day}`,
+            () => ths.limits.pools(day),
+            call?.signal,
+          )) as Awaited<ReturnType<ThsFlows["limits"]["pools"]>>;
+          return { ...pools, during_session: !settled };
+        } catch (error) {
+          if (call?.signal?.aborted) throw error;
+          thsFailed = (error as Error).message;
+        }
+      }
       const [up, down, broken] = await Promise.all([
         table("stock_zt_pool_em", { date }, call?.signal, settled),
         table("stock_zt_pool_dtgc_em", { date }, call?.signal, settled),
@@ -294,6 +320,8 @@ export function flows(
         }))
         .sort((a, b) => (b.streak ?? 0) - (a.streak ?? 0) || (b.seal_cny ?? 0) - (a.seal_cny ?? 0));
       return {
+        source: "Eastmoney" as const,
+        ...(thsFailed ? { ths_failed: thsFailed } : {}),
         date: day,
         during_session: !settled,
         limit_up: up.length,
@@ -455,6 +483,26 @@ export function flows(
           .sort((a, b) => (a.riser_rank as number) - (b.riser_rank as number))
           .slice(0, RISERS_KEPT),
       };
+    },
+
+    /** A stock's abnormal moves in the 30 days to the as-of time, each explained, as THS knew them then. */
+    async moves(symbol: string, call?: { signal?: AbortSignal }) {
+      const listing = listingOf(symbol);
+      if (!ths) {
+        throw new DataError(
+          "not_configured",
+          `moves (异动解读) is THS's (同花顺金融数据): set its key in ${HITHINK_KEY_ENV}, HITHINK_FINANCE_API_KEY or the hithink key of credentials.json`,
+          { source: SOURCE },
+        );
+      }
+      const asOf = now();
+      const code = thsCode(listing.code, listing.venue);
+      const data = (await thsToday(
+        `moves/${code}/${marketDay(asOf)}`,
+        () => ths.news.moves(code, asOf),
+        call?.signal,
+      )) as Awaited<ReturnType<ThsFlows["news"]["moves"]>>;
+      return { as_of: marketDay(asOf), ...data };
     },
   };
 

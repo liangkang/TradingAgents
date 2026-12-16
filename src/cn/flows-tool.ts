@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * cn_flows: how money and traders have moved an A-share and the market, one view per call (the quant and
- * macro agents' China tool, src/cn/agents.ts). Data from src/data/akshare/flows.ts. What a source estimates
+ * macro agents' China tool, src/cn/agents.ts). Data from src/data/akshare/flows.ts (and THS's, src/data/
+ * hithink/, when its key is set: the limit pools and abnormal moves). What a source estimates
  * (fund flow by order size, a board's net inflow) is said to be its estimate, and not to be concluded from
  * alone.
  */
@@ -14,7 +15,7 @@ import { defineTool } from "../tools/tool.js";
 import { amount, oneLine, provenanceOf, roomIn, shownOf, symbol } from "../tools/tool-text.js";
 import { ANSWER, type Answer, aShare, needed } from "./tool-parts.js";
 
-const STOCK_VIEWS = ["margin", "fund_flow", "dragon_tiger", "block_trades", "popularity"] as const;
+const STOCK_VIEWS = ["margin", "fund_flow", "dragon_tiger", "block_trades", "popularity", "moves"] as const;
 const MARKET_VIEWS = ["limit_pools", "concepts", "hot_rank"] as const;
 const MARKET = "CN market";
 
@@ -36,9 +37,11 @@ export function flowsTool(extras: ChinaExtras | undefined) {
       "exchange's list of abnormal moves (龙虎榜), why, and the seats that bought and sold most; block_trades, " +
       "block trades (大宗交易) with their premium or discount and who bought; popularity, its rank among " +
       "retail investors' attention by day (Eastmoney's 人气榜: its change over a day, a week and a month, its " +
-      "best and worst of the year; today, its hot concepts and the stocks read with it). For the market (no " +
+      "best and worst of the year; today, its hot concepts and the stocks read with it); moves, its abnormal " +
+      "moves (sharp rises and falls, limit hits) in the last 30 days, each explained (异动解读: the news, " +
+      "filings and sector moves behind it). For the market (no " +
       "symbol): limit_pools, the limit-up, limit-down and broken limit-up stocks of a session (涨停/跌停/炸板) " +
-      "with the longest streaks and the industries; concepts, today's strongest and weakest concept boards " +
+      "with the longest streaks, why each rose (涨停原因) and the themes or industries; concepts, today's strongest and weakest concept boards " +
       "(概念板块) with their net inflow; hot_rank, the 100 stocks retail investors watch most now and the " +
       "biggest risers since yesterday (today only).",
     kind: "data",
@@ -47,7 +50,7 @@ export function flowsTool(extras: ChinaExtras | undefined) {
       view: z.enum([...STOCK_VIEWS, ...MARKET_VIEWS]),
       symbol: symbol
         .optional()
-        .describe("the A-share, for margin, fund_flow, dragon_tiger, block_trades and popularity"),
+        .describe("the A-share, for margin, fund_flow, dragon_tiger, block_trades, popularity and moves"),
     }),
     output: ANSWER,
     async run({ symbol: given, view }, { signal }) {
@@ -72,15 +75,24 @@ export function flowsTool(extras: ChinaExtras | undefined) {
                 ? await source.blockTrades(key, call)
                 : view === "popularity"
                   ? await source.popularity(key, call)
-                  : view === "limit_pools"
-                    ? await source.limitPools(call)
-                    : view === "hot_rank"
-                      ? await source.hotRank(call)
-                      : await source.concepts(call);
+                  : view === "moves"
+                    ? await source.moves(key, call)
+                    : view === "limit_pools"
+                      ? await source.limitPools(call)
+                      : view === "hot_rank"
+                        ? await source.hotRank(call)
+                        : await source.concepts(call);
+      const fields = data as unknown as Record<string, unknown>;
+      const fromThs = fields.source === "THS";
+      const notes = (fromThs && FLOWS_NOTES_THS[view]) || FLOWS_NOTES[view] || [];
       return {
-        payload: { symbol: key, view, data: data as unknown as Record<string, unknown> },
+        payload: { symbol: key, view, data: fields },
         provenance: provenanceOf(
-          { source: "akshare", after: [], notes: FLOWS_NOTES[view] ?? [] },
+          {
+            source: fromThs ? "hithink" : "akshare",
+            after: fields.ths_failed ? ["hithink"] : [],
+            notes,
+          },
           market ? {} : { subject: key },
         ),
         summary: `${view.replaceAll("_", " ")}${market ? " of China's market" : ` of ${key}`}`,
@@ -116,6 +128,16 @@ const FLOWS_NOTES: Readonly<Record<string, string[]>> = {
     `${POPULARITY} The rank is by day (weekends too); places up is how many places it rose (negative: fell). New and loyal are the shares of its readers who came lately (新晋粉丝) and who stay (铁杆粉丝).`,
   ],
   hot_rank: [`${POPULARITY} Today's list, as it stands now. quote gives their prices.`],
+};
+
+/** Notes of the views whose data came from THS (同花顺金融数据). */
+const FLOWS_NOTES_THS: Readonly<Record<string, string[]>> = {
+  limit_pools: [
+    "Limit pools (涨停/跌停/炸板股票池, THS) for one session; during a session they change. sealed_percent is the limit-ups still sealed among those that touched the limit. streak is consecutive limit-up sessions (连板). The reason is THS's editors' themes for the move (涨停原因), not the company's statement; themes count the limit-ups giving each. Promotion is the share of yesterday's stocks at a streak that went on to the next today (晋级率): high means the market rewards chasing streaks.",
+  ],
+  moves: [
+    "Abnormal moves explained (异动解读, THS): THS's AI summaries of public news, filings and sector moves, written when the stock moved sharply (大涨/大跌, limit hits, swings). Check a claim against filings before relying on it; a move's stated cause is one reading, not proof. Only moves known by the as-of time are shown.",
+  ],
 };
 
 function flowsLines(answer: Answer): string[] {
@@ -203,21 +225,44 @@ function flowsLines(answer: Answer): string[] {
             `${one.date}: ${amount(one.shares as number | null)} shares at ${one.price} (close ${one.close}, ${one.premium_percent ?? "?"}%), ${money(one.value_cny)}; buyer ${oneLine(String(one.buyer ?? "?"))}, seller ${oneLine(String(one.seller ?? "?"))}`,
         ),
       ];
-    case "limit_pools":
+    case "limit_pools": {
+      const ths = data.source === "THS";
+      const promotions = rows("promotions").filter((one) => one.percent !== null);
       return [
-        `China's market on ${data.date}${data.during_session ? " (session in progress)" : ""}: ${data.limit_up} limit-up, ${data.limit_down} limit-down, ${data.broken_limit_up} broke their limit-up; sealed ${data.sealed_percent ?? "?"}%; longest streak ${data.highest_streak ?? "?"} sessions`,
-        `limit-ups by industry: ${rows("top_industries")
-          .map((one) => `${one.name} ${one.count}`)
-          .join(", ")}`,
+        `China's market on ${data.date} (${ths ? "THS" : "Eastmoney"})${data.during_session ? " (session in progress)" : ""}: ${data.limit_up} limit-up, ${data.limit_down} limit-down, ${data.broken_limit_up} broke their limit-up; sealed ${data.sealed_percent ?? "?"}%; longest streak ${data.highest_streak ?? "?"} sessions`,
+        ths
+          ? `limit-ups by theme (THS's reasons): ${rows("top_themes")
+              .map((one) => `${oneLine(String(one.name))} ${one.count}`)
+              .join(", ")}`
+          : `limit-ups by industry: ${rows("top_industries")
+              .map((one) => `${one.name} ${one.count}`)
+              .join(", ")}`,
+        ...(promotions.length
+          ? [
+              `promoted (晋级率): ${promotions.map((one) => `${one.step} ${one.percent}% (${one.stocks ?? "?"} now)`).join(", ")}`,
+            ]
+          : []),
         ...rows("limit_ups").map(
           (one) =>
-            `up ${one.code} ${oneLine(String(one.name))}: streak ${one.streak ?? "?"}, sealed with ${money(one.seal_cny)}, first sealed ${one.first_sealed ?? "?"}, broke ${one.broke_times ?? 0} times (${one.industry ?? "?"})`,
+            `up ${one.code} ${oneLine(String(one.name))}: streak ${one.streak ?? "?"}, sealed with ${money(one.seal_cny)}, first sealed ${one.first_sealed ?? "?"}, broke ${one.broke_times ?? 0} times (${oneLine(String((ths ? one.reason : one.industry) ?? "?"))})`,
         ),
-        ...rows("limit_downs").map(
-          (one) =>
-            `down ${one.code} ${oneLine(String(one.name))}: ${one.streak ?? "?"} sessions (${one.industry ?? "?"})`,
+        ...rows("limit_downs").map((one) =>
+          ths
+            ? `down ${one.code} ${oneLine(String(one.name))}: first hit ${one.first_limited ?? "?"}, last ${one.last_limited ?? "?"}, turnover ${one.turnover_percent ?? "?"}%`
+            : `down ${one.code} ${oneLine(String(one.name))}: ${one.streak ?? "?"} sessions (${one.industry ?? "?"})`,
         ),
       ];
+    }
+    case "moves": {
+      const moves = rows("moves");
+      return [
+        `${answer.symbol}: ${data.moves_count} abnormal moves explained (THS's 异动解读) from ${data.from} to ${data.to}${moves.length < Number(data.moves_count) ? `, the latest ${moves.length} shown` : ""}`,
+        ...moves.map(
+          (one) =>
+            `${one.date ?? "?"} ${one.move ?? "move"}${(one.keywords as string[]).length ? ` [${(one.keywords as string[]).map(oneLine).join("; ")}]` : ""}: ${oneLine(String(one.explanation))}`,
+        ),
+      ];
+    }
     default: {
       const board = (one: Record<string, unknown>) =>
         `${oneLine(String(one.name))} ${one.change_percent}% (net ${money(one.net_inflow_cny)}, ${one.companies ?? "?"} stocks, led by ${oneLine(String(one.leader ?? "?"))} ${one.leader_change_percent ?? "?"}%)`;

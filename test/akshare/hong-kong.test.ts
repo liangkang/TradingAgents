@@ -278,7 +278,7 @@ describe("A/H premium", () => {
 test("the provider routes mixed quotes and the statements tool leaves HK fiscal periods as filed", async () => {
   const { bridge } = fake();
   const clock = () => new Date();
-  const provider = akshareProvider(bridge, { now: clock, jin10: null, web: null });
+  const provider = akshareProvider(bridge, { now: clock, jin10: null, web: null, hithink: null });
   const { capabilities } = route({ akshare: provider });
   const quotes = await capabilities.quotes.many(["XHKG:0700", "AAPL"]);
   expect(quotes.data.quotes[0]?.quote.instrument?.currency).toBe("HKD");

@@ -1,9 +1,11 @@
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 /**
- * China news through akshare: an A-share's latest articles from Eastmoney's news search (by the stock's
- * name, which finds articles about the company; by its code, which also finds data tables that list it,
- * only until the name list is loaded), only the latest (about ten), each with a short excerpt; and the
+ * China news through akshare: an A-share's articles from THS's news timeline of the stock (同花顺, when its
+ * key is set: src/data/hithink/), paged back by time for months, each with a short excerpt; else (or when
+ * THS fails) its latest articles from Eastmoney's news search (by the stock's name, which finds articles
+ * about the company; by its code, which also finds data tables that list it, only until the name list is
+ * loaded), only the latest (about ten), each with a short excerpt; and the
  * market's flash news (快讯): CLS's telegraph (财联社电报, the latest twenty) with Wallstreetcn's A-share
  * flash news (华尔街见闻, paged back by time for months), and Jin10's (金十数据, when its token is set:
  * src/data/jin10/), newest first, each item whole. A search in words is Jin10's, when it is set. They are not
@@ -12,11 +14,14 @@
  * market, or in words (`query`) other than Chinese with Jin10, is another source's.
  *
  * Times are Beijing time at the source, answered in UTC. An item published after the as-of time is not
- * shown. A stock's news as of a time before its oldest article cannot be answered here (the site keeps no
- * history); the market's is, from Wallstreetcn's, as far back as it keeps.
+ * shown. A stock's news as of a past time is THS's, from that time back; without THS it cannot be answered
+ * before Eastmoney's oldest article (the site keeps no history). The market's is, from Wallstreetcn's, as
+ * far back as it keeps.
  */
 import type { News } from "../capabilities.js";
 import { DataError } from "../errors.js";
+import { thsCode } from "../hithink/client.js";
+import { type HithinkArticle, type hithinkNews, offsetBefore } from "../hithink/news.js";
 import { JIN10_ID, type jin10News } from "../jin10/news.js";
 import type { AkshareBridge } from "./bridge.js";
 import { records } from "./bridge.js";
@@ -31,7 +36,9 @@ type Article = Articles["articles"][number];
 const KEEP_MS = 3 * 60_000;
 
 /** Ids of the articles served here: Eastmoney's by its page, CLS's by time and text, Wallstreetcn's by its id. */
-const ID = /^(em|cls|wscn|jin10):/;
+const ID = /^(em|cls|wscn|jin10|ths):/;
+/** A cursor of a stock's THS news: its items published before THS's cursor (the epoch's seconds). */
+const THS_CURSOR = /^ths:(\d+(?:\.\d+)?)$/;
 
 /** Wallstreetcn's flash news of A-shares, read a page at a time back from a moment. */
 const WSCN_CHANNEL = "a-stock-channel";
@@ -46,8 +53,43 @@ export function news(
   names: CodeNames,
   now: () => Date,
   jin10?: ReturnType<typeof jin10News>,
+  ths?: ReturnType<typeof hithinkNews>,
 ) {
   const latest = shared<Article[]>(KEEP_MS, () => now().getTime());
+  const thsPages = shared<{ items: HithinkArticle[]; next: string | null }>(KEEP_MS, () => now().getTime());
+
+  /**
+   * A stock's THS news up to the as-of time (or before a cursor's moment), a page, and the cursor of the
+   * next; none when THS has nothing of it then, for Eastmoney's to stand in.
+   */
+  async function stockFromThs(
+    listing: { code: string; venue: string },
+    query: Parameters<News["articles"]>[0],
+    cursor: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<Articles | undefined> {
+    const source = ths as ReturnType<typeof hithinkNews>;
+    const asOf = now().toISOString();
+    const until = query.until && query.until < asOf ? query.until : asOf;
+    // From the minute after the as-of time, so a question's agents share the page; later items are left out.
+    const offset = cursor ?? offsetBefore(Math.ceil((Date.parse(until) + 1) / 60_000) * 60_000);
+    const code = thsCode(listing.code, listing.venue);
+    const page = await thsPages(
+      `${code}/${offset}/${query.limit}`,
+      () => source.stock(code, offset, query.limit),
+      signal,
+    );
+    const since = query.since;
+    const shown = page.items
+      .filter((one) => !one.published_at || one.published_at <= until)
+      .filter((one) => !since || !one.published_at || one.published_at >= since);
+    if (!shown.length && !cursor && !page.items.length) return undefined;
+    const pastSince = since && page.items.some((one) => one.published_at && one.published_at < since);
+    return {
+      articles: shown,
+      next_cursor: page.next && !pastSince ? `ths:${page.next}` : null,
+    };
+  }
 
   /**
    * The market's flash news up to the as-of time (or before a cursor's moment): CLS's latest and a page of
@@ -179,10 +221,20 @@ export function news(
         });
       }
       if (!listing) return market(query, query.after, call?.signal);
+      const thsCursor = query.after ? THS_CURSOR.exec(query.after)?.[1] : undefined;
+      if (ths && (!query.after || thsCursor)) {
+        try {
+          const page = await stockFromThs(listing, query, thsCursor, call?.signal);
+          if (page) return page;
+        } catch (error) {
+          // A page after THS's own cursor is THS's alone; the first page falls back to Eastmoney's.
+          if (call?.signal?.aborted || thsCursor) throw error;
+        }
+      }
       if (query.after) {
         throw new DataError(
           "invalid",
-          "a stock's China news is served as one page, the latest; there are no older pages",
+          "a stock's China news from Eastmoney is served as one page, the latest; there are no older pages",
           {
             source: SOURCE,
             retry: "never",
@@ -248,9 +300,9 @@ export function newsNotes(
       ? [`China news is not classified: ${filters.join(", ")} not applied; these are simply the latest.`]
       : []),
     symbol
-      ? "China news from Eastmoney's news search for the stock's name: only its latest articles, each with an excerpt; some mention the stock only in passing."
+      ? "A stock's China news: ids ths:… are from THS's news timeline of the stock (同花顺, when its key is set), many publishers, newest first, each with an excerpt; page back with `after` (months). Ids em:… are from Eastmoney's news search for the stock's name: only its latest articles, no older pages. Some mention the stock only in passing."
       : "The China market's flash news (快讯): CLS's telegraph (财联社电报, its latest twenty), Wallstreetcn's A-share flash news (华尔街见闻) and, when its token is set, Jin10's (金十数据, global markets and macro, about two days back), newest first, each item whole; page back with `after` (Wallstreetcn's keep a few months). The same event may come from more than one.",
-    symbol ? "Not rated for tone or impact; no older pages." : "Not rated for tone or impact.",
+    "Not rated for tone or impact.",
   ];
 }
 

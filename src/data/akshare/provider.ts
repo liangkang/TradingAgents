@@ -8,6 +8,9 @@
  */
 import type { DataProvider, InstrumentMatch } from "../capabilities.js";
 import { DataError } from "../errors.js";
+import { type HithinkClient, hithinkFromEnv } from "../hithink/client.js";
+import { hithinkLimits } from "../hithink/limits.js";
+import { hithinkNews } from "../hithink/news.js";
 import { type Jin10Client, jin10FromEnv } from "../jin10/client.js";
 import { jin10News } from "../jin10/news.js";
 import { jin10Quotes } from "../jin10/quotes.js";
@@ -43,14 +46,24 @@ export type { Adjust };
  * token in the environment or the configuration directory (src/data/jin10/client.ts); null for none.
  * `web`: web search for the web_search tool, by default DeepSeek's with its key from the same places
  * (src/data/websearch/deepseek.ts); null for none.
+ * `hithink`: THS's official data client (a stock's news back months, a year of limit pools, abnormal moves
+ * explained), by default from its key in the environment or the configuration directory
+ * (src/data/hithink/client.ts); null for none. Without it those come from akshare as before (moves: none).
  */
 export function akshareProvider(
   bridge: AkshareBridge,
-  options: { now?: () => Date; jin10?: Jin10Client | null; web?: WebSearch | null } = {},
+  options: {
+    now?: () => Date;
+    jin10?: Jin10Client | null;
+    web?: WebSearch | null;
+    hithink?: HithinkClient | null;
+  } = {},
 ) {
   const now = options.now ?? (() => new Date());
   const jin10 = options.jin10 === undefined ? jin10FromEnv() : (options.jin10 ?? undefined);
   const web = options.web === undefined ? webSearchFromEnv() : (options.web ?? undefined);
+  const hithink = options.hithink === undefined ? hithinkFromEnv() : (options.hithink ?? undefined);
+  const ths = hithink ? { limits: hithinkLimits(hithink), news: hithinkNews(hithink) } : undefined;
   const names = codeNames(bridge, now);
   tradingCalendar(bridge, now);
   const funds = etfs(bridge, now);
@@ -67,7 +80,7 @@ export function akshareProvider(
   };
   const statement = statements(bridge, names, now);
   const filing = filings(bridge, names, now);
-  const article = news(bridge, names, now, jin10 ? jin10News(jin10) : undefined);
+  const article = news(bridge, names, now, jin10 ? jin10News(jin10) : undefined, ths?.news);
   const sectors = industries(bridge, names, now);
   const company = profiles(bridge, names, now, sectors);
   const actions = corporateActions(bridge, names, now);
@@ -192,7 +205,7 @@ export function akshareProvider(
   EXTRAS.set(provider, {
     fundamentals: fundamentals(bridge, company, (symbol, signal) => statement.reports(symbol, signal), now),
     events: events(bridge, now),
-    flows: flows(bridge, now, undefined, names),
+    flows: flows(bridge, now, undefined, names, ths),
     calendar: economicCalendar(bridge, now),
     industries: sectors,
     etfs: funds,

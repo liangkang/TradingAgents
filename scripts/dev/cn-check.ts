@@ -82,6 +82,11 @@ const CHECKS: Check[] = [
       found.annual ? { symbol: STOCK, accession: found.annual, section: "risk_factors" } : undefined,
   },
   { label: "news by stock", tool: "news", input: { symbol: STOCK } },
+  {
+    label: "news by stock months back (THS, with its key)",
+    tool: "news",
+    input: { symbol: STOCK, until: daysAgo(90) },
+  },
   { label: "news market", tool: "news", input: {} },
   { label: "news market a week back", tool: "news", input: { until: weekAgo() } },
   { label: "news search jin10", tool: "news", input: { query: "美联储" } },
@@ -195,6 +200,11 @@ const CHECKS: Check[] = [
   { label: "cn_flows dragon_tiger", tool: "cn_flows", input: { symbol: "688981", view: "dragon_tiger" } },
   { label: "cn_flows block_trades", tool: "cn_flows", input: { symbol: "688981", view: "block_trades" } },
   { label: "cn_flows limit_pools", tool: "cn_flows", input: { view: "limit_pools" } },
+  {
+    label: "cn_flows moves (THS, with its key)",
+    tool: "cn_flows",
+    input: { symbol: "300308", view: "moves" },
+  },
   { label: "cn_flows concepts", tool: "cn_flows", input: { view: "concepts" } },
   { label: "cn_flows popularity", tool: "cn_flows", input: { symbol: "001309", view: "popularity" } },
   { label: "cn_flows hot_rank", tool: "cn_flows", input: { view: "hot_rank" } },
@@ -296,6 +306,10 @@ process.exit(failed ? 1 : 0);
 /** A week before today, as a date. */
 function weekAgo(): string {
   return new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
+}
+
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 }
 
 /** What later checks read: an article's id, and a Jin10 article's. */
