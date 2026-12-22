@@ -1,7 +1,7 @@
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, test } from "bun:test";
-import { corporateActions } from "../../src/data/akshare/actions.ts";
+import { CASH_UNIT, corporateActions } from "../../src/data/akshare/actions.ts";
 import type { AkshareBridge } from "../../src/data/akshare/bridge.ts";
 import type { CodeNames } from "../../src/data/akshare/names.ts";
 
@@ -30,9 +30,9 @@ describe("A-share corporate actions", () => {
   test("per share before tax, bonus shares as a split, a plan not carried out as pending", async () => {
     const { actions } = await fake("2026-12-09T02:00:00Z").list("300750");
     expect(actions.map((one) => [one.ex_date, one.action_type, one.value, one.unit])).toEqual([
-      ["2023-04-26", "dividend", 2.52, "CNY"],
+      ["2023-04-26", "dividend", 2.52, CASH_UNIT],
       ["2023-04-26", "split", 1.8, "ratio"],
-      ["pending", "dividend", 25.6, "CNY"],
+      ["pending", "dividend", 25.6, CASH_UNIT],
     ]);
     expect(actions[2]?.field_states?.plan?.reason).toContain("stage 董事会决议通过, announced 2026-10-31");
     expect(actions[0]?.field_states?.plan?.reason).not.toContain("stage");

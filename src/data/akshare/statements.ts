@@ -149,7 +149,7 @@ export function statements(bridge: AkshareBridge, names: CodeNames, now: () => D
               };
             }),
         })),
-        succession: { registrants: [{ cik: listing.code, complete: true }], stopsAt: [] },
+        succession: { registrants: [{ cik: listing.code, complete: true }], stop: null },
         next_cursor: older.length > page.length ? (page.at(-1)?.period_end ?? null) : null,
       };
       return data;

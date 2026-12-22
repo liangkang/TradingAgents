@@ -181,7 +181,7 @@ export function filings(bridge: AkshareBridge, names: CodeNames, now: () => Date
             : null;
       return {
         instrument: describe(listing, names),
-        succession: { registrants: [{ cik: listing.code, complete: true }], stopsAt: [] },
+        succession: { registrants: [{ cik: listing.code, complete: true }], stop: null },
         data: page.map((one) => ({
           title: one.title,
           form: one.form,

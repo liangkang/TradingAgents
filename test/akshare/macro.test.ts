@@ -76,7 +76,7 @@ describe("China macro series", () => {
       ["2026-09", 0.4, "2026-10-20"],
       ["2026-10", 0.7, "2026-11-20"],
     ]);
-    expect(answer.coverage?.continue_end).toBe("2025-11-01");
+    expect(answer.coverage?.earlier_end).toBe("2025-11-01");
     expect(answer.coverage?.missing).toEqual([]);
   });
 

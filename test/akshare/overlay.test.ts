@@ -1,7 +1,8 @@
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, test } from "bun:test";
-import { DESCRIPTION_PATCHES } from "../../src/cn/tools.ts";
+import { ADJUSTED_CASH, DESCRIPTION_PATCHES } from "../../src/cn/tools.ts";
+import { CASH_UNIT } from "../../src/data/akshare/actions.ts";
 import type { Capabilities } from "../../src/data/capabilities.ts";
 import { DATA_TOOLS, dataTools } from "../../src/tools/catalog.ts";
 
@@ -112,5 +113,23 @@ describe("prediction_markets in English", () => {
     expect(asked).toEqual([]);
     await tool.run({ topic: "Fed rate cut", limit: 6 }, context).catch(() => undefined);
     expect(asked).toEqual(["Fed rate cut"]);
+  });
+});
+
+describe("corporate_actions cash", () => {
+  const payload = (unit: string) => ({
+    symbol: "600519",
+    instrument: "x",
+    actions: [{ ex_date: "2026-06-26", action_type: "dividend", value: 2.5, unit, revised: false }],
+    through: null,
+    stale: null,
+  });
+  const tool = dataTools({} as Capabilities, clock).find(([, one]) => one.name === "corporate_actions")?.[1];
+  const text = (unit: string) => tool?.render?.(payload(unit), { room: 5000 }).join("\n") ?? "";
+
+  test("an A-share's reads as paid, another source's as upstream says", () => {
+    expect(text(CASH_UNIT)).not.toContain(ADJUSTED_CASH);
+    expect(text(CASH_UNIT)).toContain("as paid, not adjusted for later splits");
+    expect(text("USD")).toContain(ADJUSTED_CASH);
   });
 });

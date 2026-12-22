@@ -122,7 +122,7 @@ export function hkFinancials(bridge: AkshareBridge, now: () => Date, realNow: ()
               complete_reason: "Eastmoney's available reports; original filing history is not supplied",
             },
           ],
-          stopsAt: [],
+          stop: null,
         },
         next_cursor: eligible.length > page.length ? (page.at(-1) ?? null) : null,
       };

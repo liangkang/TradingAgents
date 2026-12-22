@@ -145,7 +145,7 @@ export function profiles(
         b_share: share("B股代码", "B股简称"),
         indices: text("入选指数"),
         ...(latest
-          ? { dataset_status: { refreshed_at: latest.date } }
+          ? {}
           : {
               field_states: {
                 market_cap: { reason: "Eastmoney's valuation table did not answer", retry: "later" as const },

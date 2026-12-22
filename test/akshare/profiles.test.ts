@@ -108,7 +108,6 @@ describe("A-share profiles", () => {
       market_cap: 930000000001,
       market_cap_price_date: "2026-12-08",
       pe_ratio: 10.6,
-      dataset_status: { refreshed_at: "2026-12-08" },
     });
   });
 

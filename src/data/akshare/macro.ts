@@ -386,7 +386,7 @@ export function macro(bridge: AkshareBridge, now: () => Date, realNow: () => num
                 },
               ]
             : [],
-          continue_end: earlier ? earlier.start : null,
+          earlier_end: earlier ? earlier.start : null,
         },
         observations: shown.map(
           (point): SeriesObservation => ({

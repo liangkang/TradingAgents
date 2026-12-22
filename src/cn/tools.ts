@@ -25,7 +25,7 @@
  */
 import { z } from "zod";
 import { message } from "../contracts/index.js";
-import { actionNotes } from "../data/akshare/actions.js";
+import { actionNotes, CASH_UNIT } from "../data/akshare/actions.js";
 import { type Announced, CNINFO_CATEGORIES, filingNotes } from "../data/akshare/filings.js";
 import { HK_STATEMENT_NOTES } from "../data/akshare/hk-financials.js";
 import type { TopHolder } from "../data/akshare/holders.js";
@@ -170,7 +170,8 @@ function overlaid(capability: Capability, tool: Tool, data: Capabilities): [Capa
   if (tool.name === "markets") return [capability, marketsAgain(described, data)];
   if (tool.name === "prediction_markets") return [capability, predictionMarketsAgain(described)];
   if (tool.name === "macro_series") return [capability, noted(described, () => macroNotes())];
-  if (tool.name === "corporate_actions") return [capability, noted(described, () => actionNotes())];
+  if (tool.name === "corporate_actions")
+    return [capability, noted(actionsAgain(described), () => actionNotes())];
   if (tool.name === "news") {
     return [
       capability,
@@ -237,6 +238,28 @@ function filingSectionAgain(tool: Tool): Tool {
         );
       }
       return run(given, context);
+    },
+  } as Tool;
+}
+
+/** What upstream's corporate_actions says of every cash amount: true of its sources, not of A-share plans. */
+export const ADJUSTED_CASH = "cash amounts are per share after later splits";
+
+/** The corporate_actions tool, saying of an A-share's cash that it is as paid, not adjusted for later splits. */
+function actionsAgain(tool: Tool): Tool {
+  const render = tool.render;
+  if (!render) return tool;
+  return {
+    ...tool,
+    render(payload, at) {
+      const lines = render(payload, at);
+      const { actions } = payload as { actions: { unit: string | null }[] };
+      if (!actions.some((action) => action.unit === CASH_UNIT)) return lines;
+      return lines.map((line, index) =>
+        index === 0
+          ? line.replace(ADJUSTED_CASH, "cash amounts are as paid, not adjusted for later splits")
+          : line,
+      );
     },
   } as Tool;
 }
@@ -475,18 +498,21 @@ function profileAgain(tool: Tool, data: Capabilities): Tool {
         }),
       );
       const withheld = fieldNotes(answer.field_states);
-      const refreshed = answer.dataset_status?.refreshed_at ?? null;
+      // The day the valuation figures are of.
+      const priced = answer.market_cap_price_date;
       const industry = typeof answer.industry === "string" ? answer.industry : undefined;
       return {
         payload: {
           symbol,
           instrument: instrumentLine(answer.instrument),
           currency: answer.instrument?.currency ?? null,
-          refreshed_at: refreshed,
           facts,
           ...(withheld ? { not_given: withheld } : {}),
         },
-        provenance: provenanceOf(sourced, { subject: symbol, as_of: refreshed?.slice(0, 10) }),
+        provenance: provenanceOf(sourced, {
+          subject: symbol,
+          as_of: typeof priced === "string" ? priced : null,
+        }),
         summary: message("tool.profile", industry ? { sector: industry } : {}),
       };
     },

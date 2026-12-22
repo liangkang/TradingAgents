@@ -24,6 +24,9 @@ type Action = ActionList["actions"][number];
 /** What a plan not yet carried out has in place of an ex-date. */
 export const PENDING = "pending";
 
+/** The unit of an A-share's cash: its basis is said with it, since other sources adjust for later splits. */
+export const CASH_UNIT = "CNY (before tax, as paid)";
+
 /** The stage of a plan that is carried out. */
 const DONE = "实施分配";
 
@@ -84,8 +87,7 @@ function actionsOf(row: Record<string, unknown>): Action[] {
       ex_date: done ? (exDate as string) : PENDING,
       action_type: "dividend",
       value: Math.round(cashPerTen * 10_000) / 100_000,
-      unit: "CNY",
-      cash_basis: "pretax_as_paid",
+      unit: CASH_UNIT,
       revised: false,
       field_states: states,
     });
@@ -96,7 +98,6 @@ function actionsOf(row: Record<string, unknown>): Action[] {
       action_type: "split",
       value: Math.round((1 + sharesPerTen / 10) * 10_000) / 10_000,
       unit: "ratio",
-      cash_basis: null,
       revised: false,
       field_states: states,
     });
