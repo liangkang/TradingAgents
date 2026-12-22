@@ -77,5 +77,7 @@ describe("listingOf and priced", () => {
     expect(sinaSymbol(priced("600519"))).toBe("sh600519");
     expect(sinaSymbol(priced("000001"))).toBe("sz000001");
     expect(sinaSymbol(priced("series:cn.equity_index.chinext"))).toBe("sz399006");
+    expect(priced("series:cn.equity_index.399006")).toEqual(priced("series:cn.equity_index.chinext"));
+    expect(priced("series:cn.equity_index.000300").key).toBe("series:cn.equity_index.csi300");
   });
 });

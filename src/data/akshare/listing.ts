@@ -127,8 +127,12 @@ function listing(venue: Venue, code: string): Listing {
 
 function indexOf(id: string): IndexSeries | undefined {
   if (!id.startsWith(INDEX_PREFIX)) return undefined;
-  const name = id.slice(INDEX_PREFIX.length);
-  const index = INDICES[name];
+  const given = id.slice(INDEX_PREFIX.length);
+  // Its exchange code names it too: cn.equity_index.399006 is chinext.
+  const name = Object.hasOwn(INDICES, given)
+    ? given
+    : Object.keys(INDICES).find((known) => INDICES[known]?.code === given);
+  const index = name === undefined ? undefined : INDICES[name];
   if (!index) {
     throw new DataError(
       "invalid",

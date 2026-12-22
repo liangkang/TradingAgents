@@ -14,6 +14,10 @@ import type { SkillFile } from "../agents/skill-file.js";
 type Patch = readonly [string, string];
 
 /** Per skill: upstream's words in its description and body, and what they become. */
+/** How cases are weighed: a run once took every case's low end, then changed two inputs at once to test it. */
+const SCENARIO_RULES =
+  "a case given as a range is weighed at its midpoint, the same way in every case, by calc from the numbers shown; a second weighting changes the probabilities only, which still sum to 1; and a claim about what the price implies is checked by calc against the market value";
+
 export const SKILL_PATCHES: Readonly<
   Record<string, { description?: readonly Patch[]; body?: readonly Patch[] }>
 > = {
@@ -55,6 +59,26 @@ export const SKILL_PATCHES: Readonly<
       [
         "A Treasury bill yield from macro_series gives the risk-free rate",
         "A Treasury bill yield from macro_series (for an A-share, cn.shibor_3m or cn.cgb_2y) gives the risk-free rate",
+      ],
+    ],
+  },
+  "full-analysis": {
+    body: [
+      [
+        "the range of outcomes (scenario-analysis),",
+        `the range of outcomes (scenario-analysis; ${SCENARIO_RULES}),`,
+      ],
+      [
+        "What was missing is part of the answer.",
+        "What was missing is part of the answer, a specialist's gaps too: data that failed to answer is named, not passed over. A source's estimate (主力资金, fund flow by order size) is called one wherever it is given, and a figure from during a session carries its time.",
+      ],
+    ],
+  },
+  "scenario-analysis": {
+    body: [
+      [
+        "stated without support they add false precision.",
+        `stated without support they add false precision. In weighing them, ${SCENARIO_RULES}.`,
       ],
     ],
   },

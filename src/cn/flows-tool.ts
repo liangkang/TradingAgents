@@ -199,7 +199,7 @@ function flowsLines(answer: Answer): string[] {
           : []),
         ...(readWith.length
           ? [
-              `read with it: ${readWith.map((one) => `${one.name ?? one.code} ${one.change_percent ?? "?"}%`).join(", ")}`,
+              `read with it, closest first (share of attention, not price changes): ${readWith.map((one) => `${one.name ?? one.code} ${one.overlap_percent ?? "?"}%`).join(", ")}`,
             ]
           : []),
         `by day: ${rows("days")

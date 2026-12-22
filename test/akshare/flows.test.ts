@@ -208,7 +208,7 @@ describe("popularity (人气榜)", () => {
     expect(answer).toMatchObject({
       latest: { rank: 75, of_stocks: 5582, places_up_since_yesterday: 45 },
       hot_concepts: [{ name: "存储芯片", heat: 263 }],
-      read_with: [{ code: "603986", name: "兆易创新", change_percent: 7.55 }],
+      read_with: [{ code: "603986", name: "兆易创新", overlap_percent: 7.55 }],
     });
   });
 

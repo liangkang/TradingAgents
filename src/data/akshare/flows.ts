@@ -650,14 +650,18 @@ export function flows(
         : {}),
       ...(related.status === "fulfilled"
         ? {
-            read_with: related.value.map((row) => {
-              const sc = String(row.相关股票代码 ?? "");
-              return {
-                code: sc.slice(2),
-                name: nameOf(sc.slice(2)),
-                change_percent: numberOf(row.涨跌幅),
-              };
-            }),
+            // akshare names this column 涨跌幅, but it is no price change: it differs with the stock asked
+            // about, and was +20.56 for a stock down 11% that day. Shown for its order's sake only.
+            read_with: related.value
+              .map((row) => {
+                const sc = String(row.相关股票代码 ?? "");
+                return {
+                  code: sc.slice(2),
+                  name: nameOf(sc.slice(2)),
+                  overlap_percent: numberOf(row.涨跌幅),
+                };
+              })
+              .sort((a, b) => (b.overlap_percent ?? 0) - (a.overlap_percent ?? 0)),
           }
         : {}),
     };
