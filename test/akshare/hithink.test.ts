@@ -13,6 +13,7 @@ import { DataError } from "../../src/data/errors.ts";
 import { type HithinkClient, hithinkClient, hithinkKey } from "../../src/data/hithink/client.ts";
 import { hithinkLimits } from "../../src/data/hithink/limits.ts";
 import { hithinkNews, offsetBefore } from "../../src/data/hithink/news.ts";
+import { hithinkTigers } from "../../src/data/hithink/tigers.ts";
 
 /** A fake of THS's service: answers each path with its envelope (or a whole Response), and keeps what was asked. */
 function service(answer: (path: string, params: URLSearchParams) => unknown) {
@@ -212,6 +213,7 @@ describe("THS limit pools", () => {
     const answer = await flows(bridge, at, () => Date.parse("2026-12-16T03:00:00Z"), undefined, {
       limits: hithinkLimits(client),
       news: hithinkNews(client),
+      tigers: hithinkTigers(client),
     }).limitPools();
     expect(answer).toMatchObject({ source: "THS", date: "2026-09-15", during_session: false });
   });
@@ -229,6 +231,7 @@ describe("THS limit pools", () => {
     const answer = await flows(bridge, at, () => at().getTime(), undefined, {
       limits: hithinkLimits(client),
       news: hithinkNews(client),
+      tigers: hithinkTigers(client),
     }).limitPools();
     expect(answer).toMatchObject({ source: "Eastmoney", limit_up: 1, during_session: true });
     expect((answer as { ths_failed?: string }).ths_failed).toContain("upstream down");
@@ -356,5 +359,130 @@ describe("a stock's THS news", () => {
       .articles({ symbol: "600519", limit: 5, after: "ths:1797152400.0" })
       .catch((e) => e)) as DataError;
     expect(error.kind).toBe("unavailable");
+  });
+});
+
+describe("THS dragon-tiger lists", () => {
+  const stock = (ticker: string, net: number, days = 1, more = {}) => ({
+    thscode: `${ticker}.SZ`,
+    ticker,
+    name: `n${ticker}`,
+    change: 0.09994,
+    net_value: net,
+    net_rate: 0.0123,
+    range_days: days,
+    ...more,
+  });
+  const flowsOf = (client: HithinkClient, at: string, bridge = {} as AkshareBridge) =>
+    flows(
+      bridge,
+      () => new Date(at),
+      () => Date.parse(at),
+      undefined,
+      {
+        limits: hithinkLimits(client),
+        news: hithinkNews(client),
+        tigers: hithinkTigers(client),
+      },
+    );
+
+  test("today's not out yet: the session before; a stock listed for two spans counts once, by the shortest", async () => {
+    setTradingDays(["2026-12-21", "2026-12-22"]);
+    const { client, asked } = clientOf((_, params) => {
+      if (params.get("date") === "2026-12-22") return { count: 0, stock_items: [], hot_money_items: [] };
+      if (params.get("board_type") === "org")
+        return {
+          stock_items: [stock("000001", 5, 1, { org_net_value: -70, org_buy_num: 1, org_sell_num: 2 })],
+        };
+      if (params.get("board_type") === "hot_money")
+        return {
+          hot_money_items: [
+            { name: "T王", buying: -9, rows: [stock("000001", 5, 1, { hot_money_item_net_value: -9 })] },
+          ],
+        };
+      return { stock_items: [stock("000001", 900, 3), stock("000001", 500), stock("000002", -300)] };
+    });
+    const answer = await flowsOf(client, "2026-12-22T05:00:00Z").dragonTigerList();
+    expect(answer).toMatchObject({
+      date: "2026-12-21",
+      stocks: 2,
+      net_bought: 1,
+      top_bought: [{ code: "000001", net_cny: 500, span_sessions: 1, change_percent: 9.99 }],
+      top_sold: [{ code: "000002", net_cny: -300 }],
+      institutions_bought: [],
+      institutions_sold: [{ code: "000001", net_cny: -70, buying_seats: 1, selling_seats: 2 }],
+      traders: [{ name: "T王", net_cny: -9, stocks: 1, largest: [{ code: "000001", net_cny: -9 }] }],
+      missing: [],
+    });
+    expect(new Set(asked.map((one) => one.params.get("date")))).toEqual(
+      new Set(["2026-12-22", "2026-12-21"]),
+    );
+  });
+
+  test("the list stands without institutions or hot money, and says so; a failing list is not another day's", async () => {
+    setTradingDays(["2026-12-21"]);
+    const partial = clientOf((_, params) =>
+      params.get("board_type") === "all" ? { stock_items: [stock("000001", 5)] } : new Error("down"),
+    );
+    const answer = await flowsOf(partial.client, "2026-12-21T12:00:00Z").dragonTigerList();
+    expect(answer.missing.sort()).toEqual(["hot money", "institutions"]);
+    const down = clientOf(() => new Error("down"));
+    const error = (await flowsOf(down.client, "2026-12-21T12:00:00Z")
+      .dragonTigerList()
+      .catch((e) => e)) as DataError;
+    expect(error.kind).toBe("unavailable");
+  });
+
+  test("a branch's record: only listings before the day, one a stock and day, shared seats left out", async () => {
+    const was = (trade_date: string, net_buy_amount: number, rank_type = 0) => ({
+      thscode: "000009.SZ",
+      name: "x",
+      trade_date,
+      change_ratio: 0.1,
+      net_buy_amount,
+      rank_type,
+    });
+    const { client, asked } = clientOf((path, params) => {
+      if (path.endsWith("stock-institution"))
+        return {
+          item: [
+            {
+              range_days: 1,
+              buy_departments: [
+                { department_id: "THS59", name: "机构专用" },
+                { department_id: "Q1", name: "甲营业部" },
+              ],
+              sell_departments: [{ department_id: "Q1", name: "甲营业部" }],
+            },
+          ],
+        };
+      return params.get("page") === "1"
+        ? { item: [was("2026-12-20", 1), was("2026-12-10", 99)], pagination: { has_next: true } }
+        : {
+            item: [was("2026-12-09", 70, 1), was("2026-12-09", 50, 0), was("2026-12-01", -20)],
+            pagination: { has_next: false },
+          };
+    });
+    expect(await hithinkTigers(client).branches("000001.SZ", "2026-12-10")).toEqual([
+      {
+        branch: "甲营业部",
+        listings: 2,
+        from: "2026-12-01",
+        net_bought: 1,
+        net_total_cny: 30,
+        recent: [
+          { date: "2026-12-09", name: "x", change_percent: 10, net_cny: 50 },
+          { date: "2026-12-01", name: "x", change_percent: 10, net_cny: -20 },
+        ],
+      },
+    ]);
+    expect(asked.filter((one) => one.path.endsWith("history"))).toHaveLength(2);
+  });
+
+  test("without THS's key, the whole list is not configured", async () => {
+    const error = (await flows({} as AkshareBridge, () => new Date())
+      .dragonTigerList()
+      .catch((e) => e)) as DataError;
+    expect(error.kind).toBe("not_configured");
   });
 });

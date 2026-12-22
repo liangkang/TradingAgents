@@ -8,7 +8,9 @@
  * - fund_flow: Eastmoney's net inflow by order size (主力 = super-large and large orders) by day. It is the
  *   source's estimate from classifying trades by size, not exchange data.
  * - dragon_tiger: the days the stock was on the exchange's 龙虎榜 (abnormal moves), why, and the five
- *   seats that bought and sold most on the latest of them (Eastmoney).
+ *   seats that bought and sold most on the latest of them (Eastmoney); with THS's key, how the branches on
+ *   the latest list traded before it.
+ * - dragon_tiger_list: a session's whole 龙虎榜 (THS's, with its key only).
  * - block_trades: block trades (大宗交易) in the stock, with their premium or discount to the close.
  * - limit_pools: the market's limit-up, limit-down and broken limit-up stocks (涨停/跌停/炸板) on a
  *   trading day: THS's when its key is set (a year of sessions, with each limit-up's reason and the share
@@ -25,6 +27,7 @@ import { DataError } from "../errors.js";
 import { HITHINK_KEY_ENV, thsCode } from "../hithink/client.js";
 import type { hithinkLimits } from "../hithink/limits.js";
 import type { hithinkNews } from "../hithink/news.js";
+import type { BranchRecord, hithinkTigers } from "../hithink/tigers.js";
 import { type AkshareBridge, records } from "./bridge.js";
 import { isTradingDay, tradingDayBefore } from "./calendar.js";
 import { listingOf, SOURCE } from "./listing.js";
@@ -54,7 +57,11 @@ const POPULARITY_DAYS = 10;
 const RISERS_KEPT = 20;
 
 /** THS's sources (src/data/hithink/), when its key is set. */
-export type ThsFlows = { limits: ReturnType<typeof hithinkLimits>; news: ReturnType<typeof hithinkNews> };
+export type ThsFlows = {
+  limits: ReturnType<typeof hithinkLimits>;
+  news: ReturnType<typeof hithinkNews>;
+  tigers: ReturnType<typeof hithinkTigers>;
+};
 
 export function flows(
   bridge: AkshareBridge,
@@ -187,6 +194,18 @@ export function flows(
         .sort()
         .reverse();
       const yearAgo = `${Number(asOf.slice(0, 4)) - 1}${asOf.slice(4)}`;
+      const latest = days[0];
+      // The branches' records add to the list; it stands without them.
+      const recorded: Promise<BranchRecord[]> =
+        ths && latest && latest > yearAgo
+          ? (
+              thsPast(
+                `branches/${listing.key}/${latest}`,
+                () => ths.tigers.branches(thsCode(listing.code, listing.venue), latest),
+                call?.signal,
+              ) as Promise<BranchRecord[]>
+            ).catch(() => [])
+          : Promise.resolve([]);
       const seats = await Promise.all(
         days.slice(0, SEAT_DAYS).map(async (day) => {
           const side = async (flag: "买入" | "卖出") => {
@@ -219,12 +238,40 @@ export function flows(
           };
         }),
       );
+      const records = await recorded;
+      call?.signal?.throwIfAborted();
       return {
         as_of: asOf,
         days_listed_past_year: days.filter((day) => day > yearAgo).length,
         latest_days: days.slice(0, 8),
         seats,
+        ...(records.length ? { branch_records: records } : {}),
       };
+    },
+
+    /** The latest session's whole list: today's once it is out, else the session before. */
+    async dragonTigerList(call?: { signal?: AbortSignal }) {
+      if (!ths) {
+        throw new DataError(
+          "not_configured",
+          `the market's dragon-tiger list needs THS's key: set ${HITHINK_KEY_ENV} or hithink in credentials.json (a stock's own days are in dragon_tiger)`,
+          { source: "hithink", retry: "never" },
+        );
+      }
+      const asOf = marketDay(now());
+      const read = (day: string) =>
+        thsToday(`tigers/${day}`, () => ths.tigers.market(day), call?.signal) as ReturnType<
+          ThsFlows["tigers"]["market"]
+        >;
+      if (isTradingDay(asOf) === false) return read(sessionBefore(asOf));
+      try {
+        return await read(asOf);
+      } catch (error) {
+        // Not out yet, or a day THS does not count as a session.
+        const none = error instanceof DataError && (error.kind === "no_data" || error.kind === "unsupported");
+        if (call?.signal?.aborted || !none) throw error;
+        return read(sessionBefore(asOf));
+      }
     },
 
     async blockTrades(symbol: string, call?: { signal?: AbortSignal }) {

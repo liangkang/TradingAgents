@@ -3,7 +3,7 @@
 /**
  * cn_flows: how money and traders have moved an A-share and the market, one view per call (the quant and
  * macro agents' China tool, src/cn/agents.ts). Data from src/data/akshare/flows.ts (and THS's, src/data/
- * hithink/, when its key is set: the limit pools and abnormal moves). What a source estimates
+ * hithink/, when its key is set: the limit pools, abnormal moves and the whole dragon-tiger list). What a source estimates
  * (fund flow by order size, a board's net inflow) is said to be its estimate, and not to be concluded from
  * alone.
  */
@@ -16,12 +16,16 @@ import { amount, oneLine, provenanceOf, roomIn, shownOf, symbol } from "../tools
 import { ANSWER, type Answer, aShare, needed } from "./tool-parts.js";
 
 const STOCK_VIEWS = ["margin", "fund_flow", "dragon_tiger", "block_trades", "popularity", "moves"] as const;
-const MARKET_VIEWS = ["limit_pools", "concepts", "hot_rank"] as const;
+const MARKET_VIEWS = ["limit_pools", "dragon_tiger_list", "concepts", "hot_rank"] as const;
 const MARKET = "CN market";
 
 /** Said of popularity: what it measures, and what not to make of it. */
 const POPULARITY =
   "Popularity (人气榜) is Eastmoney's rank of a stock by its stock-forum readers' attention (views, follows, posts): retail attention, not money. A stock rising fast in it is often one already moving; crowded attention can mark a top as well as a start. Weigh it with prices and flows.";
+
+/** Said of the branches' records, which are THS's while the list is Eastmoney's. */
+const BRANCH_RECORDS =
+  "A branch's earlier listings are from THS: only days it was among a list's top seats, so its other trades, and how its buys turned out, are not known. Change is the stock's on that day, not the branch's gain.";
 
 /** Said of every estimate: the label agreed for source-estimated data (docs/cn-market.md). */
 const ESTIMATED =
@@ -34,14 +38,15 @@ export function flowsTool(extras: ChinaExtras | undefined) {
       "How money and traders have moved an A-share or China's market, one view per call. For a stock (symbol " +
       "required): margin, financing and short balances by day from the exchange (融资融券); fund_flow, net " +
       "inflow by order size by day (资金流向, the source's estimate); dragon_tiger, the days it was on the " +
-      "exchange's list of abnormal moves (龙虎榜), why, and the seats that bought and sold most; block_trades, " +
+      "exchange's list of abnormal moves (龙虎榜), why, the seats that bought and sold most and how those branches traded before; block_trades, " +
       "block trades (大宗交易) with their premium or discount and who bought; popularity, its rank among " +
       "retail investors' attention by day (Eastmoney's 人气榜: its change over a day, a week and a month, its " +
       "best and worst of the year; today, its hot concepts and the stocks read with it); moves, its abnormal " +
       "moves (sharp rises and falls, limit hits) in the last 30 days, each explained (异动解读: the news, " +
       "filings and sector moves behind it). For the market (no " +
       "symbol): limit_pools, the limit-up, limit-down and broken limit-up stocks of a session (涨停/跌停/炸板) " +
-      "with the longest streaks, why each rose (涨停原因) and the themes or industries; concepts, today's strongest and weakest concept boards " +
+      "with the longest streaks, why each rose (涨停原因) and the themes or industries; dragon_tiger_list, a session's whole 龙虎榜: " +
+      "the stocks its seats bought and sold most, what institutions (机构) and named hot-money traders (游资) did; concepts, today's strongest and weakest concept boards " +
       "(概念板块) with their net inflow; hot_rank, the 100 stocks retail investors watch most now and the " +
       "biggest risers since yesterday (today only).",
     kind: "data",
@@ -79,12 +84,17 @@ export function flowsTool(extras: ChinaExtras | undefined) {
                     ? await source.moves(key, call)
                     : view === "limit_pools"
                       ? await source.limitPools(call)
-                      : view === "hot_rank"
-                        ? await source.hotRank(call)
-                        : await source.concepts(call);
+                      : view === "dragon_tiger_list"
+                        ? await source.dragonTigerList(call)
+                        : view === "hot_rank"
+                          ? await source.hotRank(call)
+                          : await source.concepts(call);
       const fields = data as unknown as Record<string, unknown>;
       const fromThs = fields.source === "THS";
-      const notes = (fromThs && FLOWS_NOTES_THS[view]) || FLOWS_NOTES[view] || [];
+      const notes = [
+        ...((fromThs && FLOWS_NOTES_THS[view]) || FLOWS_NOTES[view] || []),
+        ...(fields.branch_records ? [BRANCH_RECORDS] : []),
+      ];
       return {
         payload: { symbol: key, view, data: fields },
         provenance: provenanceOf(
@@ -116,6 +126,9 @@ const FLOWS_NOTES: Readonly<Record<string, string[]>> = {
   fund_flow: [`Fund flow from Eastmoney (资金流向). ${ESTIMATED} A session in progress is counted so far.`],
   dragon_tiger: [
     "Dragon-tiger list (龙虎榜, Eastmoney, from the exchanges): a stock is listed on a day it moved abnormally (the reason given), with the five seats that bought and sold most. 机构专用 is institutions' seats; a named branch may be anyone trading through it.",
+  ],
+  dragon_tiger_list: [
+    "The whole dragon-tiger list (龙虎榜, THS, from the exchanges): stocks that moved abnormally, and what the seats named on it bought and sold, not all trading in them. A session's list comes out in the evening; before that this is the session before. A list may cover one session or a span of three or more (said when so); each stock is counted once, by its shortest. Hot-money names (游资) are THS's attribution of branches to traders, not disclosed identities. Being bought here is short-term attention, not a reason to hold.",
   ],
   block_trades: [
     "Block trades (大宗交易, Eastmoney): negotiated trades off the order book, at a price near the close. A discount is common; a deep one, repeated, often means holders selling. 机构专用 is institutions' seats.",
@@ -215,6 +228,36 @@ function flowsLines(answer: Answer): string[] {
           `  top buyers: ${(day.top_buyers as Record<string, unknown>[]).map(seat).join("; ") || "not given"}`,
           `  top sellers: ${(day.top_sellers as Record<string, unknown>[]).map(seat).join("; ") || "not given"}`,
         ]),
+        ...rows("branch_records").map(
+          (one) =>
+            `${oneLine(String(one.branch))} before that: ${one.listings} listings since ${one.from}, net buyer in ${one.net_bought}, net ${money(one.net_total_cny)}; latest ${(one.recent as Record<string, unknown>[]).map((was) => `${was.date} ${oneLine(String(was.name))} (${was.change_percent ?? "?"}% that day) net ${money(was.net_cny)}`).join(", ")}`,
+        ),
+      ];
+    }
+    case "dragon_tiger_list": {
+      const span = (one: Record<string, unknown>) =>
+        Number(one.span_sessions) > 1 ? ` over ${one.span_sessions} sessions` : "";
+      const stock = (one: Record<string, unknown>) =>
+        `${one.code} ${oneLine(String(one.name))} (${one.change_percent ?? "?"}%): net ${money(one.net_cny)}${span(one)}`;
+      const missing = data.missing as string[];
+      const list = (title: string, name: string, line: (one: Record<string, unknown>) => string) =>
+        rows(name).length ? [title, ...rows(name).map((one) => `  ${line(one)}`)] : [];
+      const listed = (one: Record<string, unknown>) =>
+        `${stock(one)}, ${one.net_percent_of_turnover ?? "?"}% of turnover${one.reason ? ` (${oneLine(String(one.reason))})` : ""}`;
+      const institution = (one: Record<string, unknown>) =>
+        `${stock(one)}; ${one.buying_seats ?? "?"} seats buying, ${one.selling_seats ?? "?"} selling`;
+      return [
+        `China's dragon-tiger list (龙虎榜) of ${data.date}: ${data.stocks} stocks, ${data.net_bought} net bought by the listed seats; institutions traded ${missing.includes("institutions") ? "?" : data.institutions_stocks}${missing.length ? `; not answered: ${missing.join(", ")}` : ""}`,
+        ...list("most bought:", "top_bought", listed),
+        ...list("most sold:", "top_sold", listed),
+        ...list("institutions bought:", "institutions_bought", institution),
+        ...list("institutions sold:", "institutions_sold", institution),
+        ...list(
+          "hot money (游资):",
+          "traders",
+          (one) =>
+            `${oneLine(String(one.name))}: net ${money(one.net_cny)} in ${one.stocks} stocks, mostly ${(one.largest as Record<string, unknown>[]).map((held) => `${held.code} ${oneLine(String(held.name))} ${money(held.net_cny)}`).join(", ")}`,
+        ),
       ];
     }
     case "block_trades":

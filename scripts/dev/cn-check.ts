@@ -205,6 +205,11 @@ const CHECKS: Check[] = [
     tool: "cn_flows",
     input: { symbol: "300308", view: "moves" },
   },
+  {
+    label: "cn_flows dragon_tiger_list (THS, with its key)",
+    tool: "cn_flows",
+    input: { view: "dragon_tiger_list" },
+  },
   { label: "cn_flows concepts", tool: "cn_flows", input: { view: "concepts" } },
   { label: "cn_flows popularity", tool: "cn_flows", input: { symbol: "001309", view: "popularity" } },
   { label: "cn_flows hot_rank", tool: "cn_flows", input: { view: "hot_rank" } },
