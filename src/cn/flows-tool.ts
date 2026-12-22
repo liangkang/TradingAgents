@@ -23,6 +23,10 @@ const MARKET = "CN market";
 const POPULARITY =
   "Popularity (人气榜) is Eastmoney's rank of a stock by its stock-forum readers' attention (views, follows, posts): retail attention, not money. A stock rising fast in it is often one already moving; crowded attention can mark a top as well as a start. Weigh it with prices and flows.";
 
+/** Said of THS's rank of a stock beside Eastmoney's. */
+const ON_THS =
+  "THS's rank is of what its app's users look at, another crowd than Eastmoney's: compare each with itself over time, not the two numbers with each other. Attention both show is broader than one site's.";
+
 /** Said of the branches' records, which are THS's while the list is Eastmoney's. */
 const BRANCH_RECORDS =
   "A branch's earlier listings are from THS: only days it was among a list's top seats, so its other trades, and how its buys turned out, are not known. Change is the stock's on that day, not the branch's gain.";
@@ -48,7 +52,7 @@ export function flowsTool(extras: ChinaExtras | undefined) {
       "with the longest streaks, why each rose (涨停原因) and the themes or industries; dragon_tiger_list, a session's whole 龙虎榜: " +
       "the stocks its seats bought and sold most, what institutions (机构) and named hot-money traders (游资) did; concepts, today's strongest and weakest concept boards " +
       "(概念板块) with their net inflow; hot_rank, the 100 stocks retail investors watch most now and the " +
-      "biggest risers since yesterday (today only).",
+      "biggest risers since yesterday (for a past day, the 30 most watched then).",
     kind: "data",
     parallelSafe: true,
     input: z.object({
@@ -94,13 +98,14 @@ export function flowsTool(extras: ChinaExtras | undefined) {
       const notes = [
         ...((fromThs && FLOWS_NOTES_THS[view]) || FLOWS_NOTES[view] || []),
         ...(fields.branch_records ? [BRANCH_RECORDS] : []),
+        ...(fields.on_ths ? [ON_THS] : []),
       ];
       return {
         payload: { symbol: key, view, data: fields },
         provenance: provenanceOf(
           {
             source: fromThs ? "hithink" : "akshare",
-            after: fields.ths_failed ? ["hithink"] : [],
+            after: fields.ths_failed ? ["hithink"] : fields.akshare_failed ? ["akshare"] : [],
             notes,
           },
           market ? {} : { subject: key },
@@ -136,7 +141,9 @@ const FLOWS_NOTES: Readonly<Record<string, string[]>> = {
   limit_pools: [
     "Limit pools (涨停/跌停/炸板股池, Eastmoney) for one session; during a session they change. sealed_percent is the limit-ups still sealed among those that touched the limit. streak is consecutive limit-up sessions (连板).",
   ],
-  concepts: [`Concept boards (概念板块) from THS, today's. Net inflow: ${ESTIMATED}`],
+  concepts: [
+    `Concept boards (概念板块) from THS's page, today's; it drops some boards at times, so the strongest and weakest may lack one. Net inflow: ${ESTIMATED}`,
+  ],
   popularity: [
     `${POPULARITY} The rank is by day (weekends too); places up is how many places it rose (negative: fell). New and loyal are the shares of its readers who came lately (新晋粉丝) and who stay (铁杆粉丝).`,
   ],
@@ -147,6 +154,12 @@ const FLOWS_NOTES: Readonly<Record<string, string[]>> = {
 const FLOWS_NOTES_THS: Readonly<Record<string, string[]>> = {
   limit_pools: [
     "Limit pools (涨停/跌停/炸板股票池, THS) for one session; during a session they change. sealed_percent is the limit-ups still sealed among those that touched the limit. streak is consecutive limit-up sessions (连板). The reason is THS's editors' themes for the move (涨停原因), not the company's statement; themes count the limit-ups giving each. Promotion is the share of yesterday's stocks at a streak that went on to the next today (晋级率): high means the market rewards chasing streaks.",
+  ],
+  concepts: [
+    `Concept indices (概念指数) from THS, today's, every one ranked. Net inflow and the leading stock are from its page of boards, and not given for a board that page left out. Net inflow: ${ESTIMATED} A stock belongs to many concepts, so boards overlap.`,
+  ],
+  hot_rank: [
+    "The stocks THS's app users looked at most that day (同花顺热股榜, about 30, by calendar day): retail attention, not money. A stock rising fast in it is often one already moving; crowded attention can mark a top as well as a start. Weigh it with prices and flows.",
   ],
   moves: [
     "Abnormal moves explained (异动解读, THS): THS's AI summaries of public news, filings and sector moves, written when the stock moved sharply (大涨/大跌, limit hits, swings). Check a claim against filings before relying on it; a move's stated cause is one reading, not proof. Only moves known by the as-of time are shown.",
@@ -160,6 +173,7 @@ function flowsLines(answer: Answer): string[] {
   switch (answer.view) {
     case "popularity": {
       const latest = data.latest as Record<string, unknown> | undefined;
+      const onThs = data.on_ths as Record<string, unknown> | undefined;
       const up = (places: unknown) =>
         places === null || places === undefined ? "?" : `${Number(places) > 0 ? "+" : ""}${places}`;
       const best = data.best_of_year as Record<string, unknown>;
@@ -171,6 +185,11 @@ function flowsLines(answer: Answer): string[] {
         ...(latest
           ? [
               `now (${latest.time ?? "?"}): rank ${latest.rank ?? "?"} of ${latest.of_stocks ?? "?"} stocks, places up ${up(latest.places_up_since_last)} since the last count, ${up(latest.places_up_since_yesterday)} since yesterday`,
+            ]
+          : []),
+        ...(onThs
+          ? [
+              `on THS (${onThs.date}): rank ${onThs.rank}; places up ${up(onThs.places_up_7_days)} over a week, ${up(onThs.places_up_30_days)} over a month; best of the month ${onThs.best_of_30_days}`,
             ]
           : []),
         ...(concepts.length
@@ -193,6 +212,24 @@ function flowsLines(answer: Answer): string[] {
         `${one.name ?? "?"} (${one.code}${one.exchange === "BJ" ? ", Beijing" : ""})`;
       const up = (places: unknown) =>
         places === null || places === undefined ? "?" : `${Number(places) > 0 ? "+" : ""}${places}`;
+      if (data.source === "THS") {
+        const left = rows("left_since_yesterday");
+        const was = (one: Record<string, unknown>) =>
+          one.rank_yesterday !== null
+            ? `the day before ${one.rank_yesterday}`
+            : data.yesterday_known
+              ? "new"
+              : "the day before not known";
+        return [
+          `China's most watched stocks on ${data.as_of} (THS's 热股榜): rank, name, rank the day before, days listed of the last ${data.compared_days}`,
+          ...rows("top").map((one) => `${one.rank}. ${named(one)}: ${was(one)}, ${one.days_listed} days`),
+          ...(left.length
+            ? [
+                `left the list since the day before: ${left.map((one) => `${named(one)} was ${one.rank_yesterday}`).join(", ")}`,
+              ]
+            : []),
+        ];
+      }
       return [
         `China's most watched stocks now (Eastmoney's 人气榜, ${data.as_of}): rank, name, places up since yesterday`,
         ...rows("top").map((one) => `${one.rank}. ${named(one)} ${up(one.places_up_since_yesterday)}`),
@@ -308,9 +345,18 @@ function flowsLines(answer: Answer): string[] {
     }
     default: {
       const board = (one: Record<string, unknown>) =>
-        `${oneLine(String(one.name))} ${one.change_percent}% (net ${money(one.net_inflow_cny)}, ${one.companies ?? "?"} stocks, led by ${oneLine(String(one.leader ?? "?"))} ${one.leader_change_percent ?? "?"}%)`;
+        `${oneLine(String(one.name))} ${one.change_percent}% (${[
+          ...(one.net_inflow_cny !== undefined
+            ? [
+                `net ${money(one.net_inflow_cny)}`,
+                `${one.companies ?? "?"} stocks`,
+                `led by ${oneLine(String(one.leader ?? "?"))} ${one.leader_change_percent ?? "?"}%`,
+              ]
+            : ["net not given"]),
+          ...(one.turnover_cny !== undefined ? [`turnover ${money(one.turnover_cny)}`] : []),
+        ].join(", ")})`;
       return [
-        `China's concept boards (THS) on ${data.as_of}: ${data.rising} of ${data.boards_count} rising`,
+        `China's concept boards (THS) on ${data.as_of}: ${data.rising} of ${data.boards_count} rising${data.boards_missing ? `; at least ${data.boards_missing} boards missing from the page, perhaps the strongest or weakest` : ""}`,
         "strongest:",
         ...rows("strongest").map((one) => `  ${board(one)}`),
         "weakest:",

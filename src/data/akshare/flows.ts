@@ -15,16 +15,19 @@
  * - limit_pools: the market's limit-up, limit-down and broken limit-up stocks (涨停/跌停/炸板) on a
  *   trading day: THS's when its key is set (a year of sessions, with each limit-up's reason and the share
  *   of each streak promoted; src/data/hithink/), else Eastmoney's (a few weeks).
- * - concepts: THS's concept boards today, by change, with their net inflow (the source's estimate).
+ * - concepts: THS's concept boards today, by change, with their net inflow (the source's estimate);
+ *   with THS's key, ranked by its concept indices, since the page of boards drops some at times.
  * - popularity: a stock's rank by popularity among Eastmoney's stock-forum readers (人气榜) by day over a
  *   year, so a past day's run reads it as of that day; today's run adds its latest rank, its hot concepts
  *   and the stocks its readers look at too.
- * - hot_rank: the market's 100 most popular stocks now, and the biggest risers since yesterday (today only).
+ * - hot_rank: the market's 100 most popular stocks now, and the biggest risers since yesterday (today only); a
+ *   past day's run reads THS's list of that day (about 30), with its key.
  * - moves: a stock's abnormal moves in the last 30 days, each explained (异动解读, THS's, with its key only).
  */
 import { marketDay } from "../../contracts/market.js";
 import { DataError } from "../errors.js";
 import { HITHINK_KEY_ENV, thsCode } from "../hithink/client.js";
+import type { hithinkHot } from "../hithink/hot.js";
 import type { hithinkLimits } from "../hithink/limits.js";
 import type { hithinkNews } from "../hithink/news.js";
 import type { BranchRecord, hithinkTigers } from "../hithink/tigers.js";
@@ -61,6 +64,7 @@ export type ThsFlows = {
   limits: ReturnType<typeof hithinkLimits>;
   news: ReturnType<typeof hithinkNews>;
   tigers: ReturnType<typeof hithinkTigers>;
+  hot: ReturnType<typeof hithinkHot>;
 };
 
 export function flows(
@@ -403,28 +407,66 @@ export function flows(
           { source: SOURCE, retry: "change_request" },
         );
       }
-      const rows = await table("stock_fund_flow_concept_ths", { symbol: "即时" }, call?.signal);
-      const boards = rows
-        .map((row) => ({
-          name: String(row.行业 ?? ""),
-          change_percent: numberOf(row["行业-涨跌幅"]),
-          // THS gives yuan in 亿 (100 million).
-          net_inflow_cny: whole(scaled(numberOf(row.净额), 1e8)),
-          companies: numberOf(row.公司家数),
-          leader: String(row.领涨股 ?? "") || null,
-          leader_change_percent: numberOf(row["领涨股-涨跌幅"]),
-        }))
-        .filter((board) => board.name && board.change_percent !== null)
-        .sort((a, b) => (b.change_percent as number) - (a.change_percent as number));
+      // The page of boards drops whole pages of itself at times (50 boards, the strongest or weakest among
+      // them) without saying so: with THS's key the ranking is of its concept indices, all of them, and the
+      // page only adds each board's inflow and leader.
+      const [page, indices] = await Promise.allSettled([
+        table("stock_fund_flow_concept_ths", { symbol: "即时" }, call?.signal),
+        ths
+          ? (thsToday("concepts", () => ths.hot.concepts(), call?.signal) as ReturnType<
+              ThsFlows["hot"]["concepts"]
+            >)
+          : Promise.resolve([]),
+      ]);
+      call?.signal?.throwIfAborted();
+      const rows = page.status === "fulfilled" ? page.value : [];
+      const onPage = new Map(
+        rows.flatMap((row) => {
+          const name = String(row.行业 ?? "");
+          const change = numberOf(row["行业-涨跌幅"]);
+          if (!name || change === null) return [];
+          const board = {
+            name,
+            change_percent: change,
+            // THS gives yuan in 亿 (100 million).
+            net_inflow_cny: whole(scaled(numberOf(row.净额), 1e8)),
+            companies: numberOf(row.公司家数),
+            leader: String(row.领涨股 ?? "") || null,
+            leader_change_percent: numberOf(row["领涨股-涨跌幅"]),
+          };
+          return [[name, board] as const];
+        }),
+      );
+      const shown = <Board extends { change_percent: number }>(boards: Board[]) => ({
+        as_of: asOf,
+        boards_count: boards.length,
+        rising: boards.filter((board) => board.change_percent > 0).length,
+        strongest: boards.slice(0, CONCEPTS_SHOWN),
+        weakest: boards.slice(-CONCEPTS_SHOWN).reverse(),
+      });
+      if (indices.status === "fulfilled" && indices.value.length) {
+        return {
+          source: "THS" as const,
+          ...(page.status === "rejected" ? { akshare_failed: (page.reason as Error).message } : {}),
+          ...shown(
+            indices.value.map((index) => {
+              const board = onPage.get(index.name);
+              return board ? { ...board, ...index } : index;
+            }),
+          ),
+        };
+      }
+      if (page.status === "rejected") throw page.reason;
+      const boards = [...onPage.values()].sort((a, b) => b.change_percent - a.change_percent);
       if (!boards.length) {
         throw new DataError("no_data", "THS has no concept boards now", { source: SOURCE, retry: "later" });
       }
+      // The page numbers its boards: a last number above the count means some were dropped.
+      const last = Math.max(...rows.map((row) => numberOf(row.序号) ?? 0));
       return {
-        as_of: asOf,
-        boards_count: boards.length,
-        rising: boards.filter((board) => (board.change_percent as number) > 0).length,
-        strongest: boards.slice(0, CONCEPTS_SHOWN),
-        weakest: boards.slice(-CONCEPTS_SHOWN).reverse(),
+        ...(indices.status === "rejected" ? { ths_failed: (indices.reason as Error).message } : {}),
+        ...(last > boards.length ? { boards_missing: last - boards.length } : {}),
+        ...shown(boards),
       };
     },
 
@@ -436,6 +478,16 @@ export function flows(
     async popularity(symbol: string, call?: { signal?: AbortSignal }) {
       const listing = listingOf(symbol);
       const asOf = marketDay(now());
+      // THS's rank adds to Eastmoney's; the view stands without it.
+      const other = ths
+        ? (
+            thsToday(
+              `rank/${listing.key}/${asOf}`,
+              () => ths.hot.rank(thsCode(listing.code, listing.venue), asOf),
+              call?.signal,
+            ) as ReturnType<ThsFlows["hot"]["rank"]>
+          ).catch(() => null)
+        : Promise.resolve(null);
       const em = `${listing.venue === "XSHG" ? "SH" : "SZ"}${listing.code}`;
       const rows = (await table("stock_hot_rank_detail_em", { symbol: em }, call?.signal))
         .map((row) => ({
@@ -463,6 +515,8 @@ export function flows(
       const worst = year.reduce((a, b) => ((b.rank as number) > (a.rank as number) ? b : a));
       const percent = (share: number | null) => (share === null ? null : Math.round(share * 1000) / 10);
       const today = live() ? await todaysPopularity(em, call?.signal) : undefined;
+      const onThs = await other;
+      call?.signal?.throwIfAborted();
       return {
         as_of: asOf,
         date: latest.date,
@@ -479,13 +533,22 @@ export function flows(
         loyal_fans_percent: percent(latest.loyal_fans),
         days: rows.slice(-POPULARITY_DAYS).map((row) => ({ date: row.date, rank: row.rank })),
         ...(today ?? {}),
+        ...(onThs ? { on_ths: onThs } : {}),
       };
     },
 
-    /** The market's 100 most popular stocks now, and the biggest risers since yesterday: today's only. */
+    /**
+     * The market's 100 most popular stocks now, and the biggest risers since yesterday (Eastmoney's, today's
+     * only); a past day's run has THS's list of that day, with its key.
+     */
     async hotRank(call?: { signal?: AbortSignal }) {
       const asOf = marketDay(now());
       if (!live()) {
+        if (ths) {
+          return (await thsPast(`hot/${asOf}`, () => ths.hot.day(asOf), call?.signal)) as Awaited<
+            ReturnType<ThsFlows["hot"]["day"]>
+          >;
+        }
         throw new DataError(
           "invalid",
           `the market's popularity list is served for today only (this run is as of ${asOf}); a stock's own rank by day is view popularity`,

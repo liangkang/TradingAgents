@@ -9,6 +9,7 @@
 import type { DataProvider, InstrumentMatch } from "../capabilities.js";
 import { DataError } from "../errors.js";
 import { type HithinkClient, hithinkFromEnv } from "../hithink/client.js";
+import { hithinkHot } from "../hithink/hot.js";
 import { hithinkLimits } from "../hithink/limits.js";
 import { hithinkNews } from "../hithink/news.js";
 import { hithinkTigers } from "../hithink/tigers.js";
@@ -66,7 +67,12 @@ export function akshareProvider(
   const web = options.web === undefined ? webSearchFromEnv() : (options.web ?? undefined);
   const hithink = options.hithink === undefined ? hithinkFromEnv() : (options.hithink ?? undefined);
   const ths = hithink
-    ? { limits: hithinkLimits(hithink), news: hithinkNews(hithink), tigers: hithinkTigers(hithink) }
+    ? {
+        limits: hithinkLimits(hithink),
+        news: hithinkNews(hithink),
+        tigers: hithinkTigers(hithink),
+        hot: hithinkHot(hithink),
+      }
     : undefined;
   const names = codeNames(bridge, now);
   tradingCalendar(bridge, now);

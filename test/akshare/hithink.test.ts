@@ -11,6 +11,7 @@ import type { CodeNames } from "../../src/data/akshare/names.ts";
 import { news } from "../../src/data/akshare/news.ts";
 import { DataError } from "../../src/data/errors.ts";
 import { type HithinkClient, hithinkClient, hithinkKey } from "../../src/data/hithink/client.ts";
+import { hithinkHot } from "../../src/data/hithink/hot.ts";
 import { hithinkLimits } from "../../src/data/hithink/limits.ts";
 import { hithinkNews, offsetBefore } from "../../src/data/hithink/news.ts";
 import { hithinkTigers } from "../../src/data/hithink/tigers.ts";
@@ -214,6 +215,7 @@ describe("THS limit pools", () => {
       limits: hithinkLimits(client),
       news: hithinkNews(client),
       tigers: hithinkTigers(client),
+      hot: hithinkHot(client),
     }).limitPools();
     expect(answer).toMatchObject({ source: "THS", date: "2026-09-15", during_session: false });
   });
@@ -232,6 +234,7 @@ describe("THS limit pools", () => {
       limits: hithinkLimits(client),
       news: hithinkNews(client),
       tigers: hithinkTigers(client),
+      hot: hithinkHot(client),
     }).limitPools();
     expect(answer).toMatchObject({ source: "Eastmoney", limit_up: 1, during_session: true });
     expect((answer as { ths_failed?: string }).ths_failed).toContain("upstream down");
@@ -383,6 +386,7 @@ describe("THS dragon-tiger lists", () => {
         limits: hithinkLimits(client),
         news: hithinkNews(client),
         tigers: hithinkTigers(client),
+        hot: hithinkHot(client),
       },
     );
 
@@ -484,5 +488,131 @@ describe("THS dragon-tiger lists", () => {
       .dragonTigerList()
       .catch((e) => e)) as DataError;
     expect(error.kind).toBe("not_configured");
+  });
+});
+
+describe("THS's watched stocks and concept indices", () => {
+  const flowsOf = (client: HithinkClient, at: string, real: string, bridge = {} as AkshareBridge) =>
+    flows(
+      bridge,
+      () => new Date(at),
+      () => Date.parse(real),
+      undefined,
+      {
+        limits: hithinkLimits(client),
+        news: hithinkNews(client),
+        tigers: hithinkTigers(client),
+        hot: hithinkHot(client),
+      },
+    );
+  const failing = { call: async () => Promise.reject(new Error("page changed")) } as unknown as AkshareBridge;
+
+  test("a past day's list: that day's and before only, with ranks the day before and what left", async () => {
+    const lists: Record<string, [string, number][]> = {
+      "2026-12-09": [
+        ["000001", 1],
+        ["000002", 2],
+      ],
+      "2026-12-08": [
+        ["000002", 1],
+        ["000003", 2],
+      ],
+      "2026-12-07": [["000002", 5]],
+    };
+    const { client, asked } = clientOf((_, params) => {
+      const day = params.get("date") ?? "";
+      const held = lists[day];
+      return held
+        ? { item: held.map(([ticker, rank]) => ({ ticker, rank, name: ticker })) }
+        : new Error("down");
+    });
+    const answer = await flowsOf(client, "2026-12-09T08:00:00Z", "2026-12-20T08:00:00Z").hotRank();
+    expect(answer).toMatchObject({
+      source: "THS",
+      as_of: "2026-12-09",
+      compared_days: 3,
+      top: [
+        { rank: 1, code: "000001", rank_yesterday: null, days_listed: 1 },
+        { rank: 2, code: "000002", rank_yesterday: 1, days_listed: 3 },
+      ],
+      left_since_yesterday: [{ code: "000003", rank_yesterday: 2 }],
+    });
+    expect(asked.every((one) => (one.params.get("date") ?? "") <= "2026-12-09")).toBe(true);
+  });
+
+  test("a stock's rank to a day: places up are positive, and no later day is read", async () => {
+    const { client } = clientOf(() => ({
+      item: [
+        { date: "2026-11-09", rank: 300 },
+        { date: "2026-12-02", rank: 20 },
+        { date: "2026-12-09", rank: 50 },
+        { date: "2026-12-10", rank: 1 },
+      ],
+    }));
+    expect(await hithinkHot(client).rank("000001.SZ", "2026-12-09")).toEqual({
+      date: "2026-12-09",
+      rank: 50,
+      places_up_7_days: -30,
+      places_up_30_days: 250,
+      best_of_30_days: 20,
+    });
+  });
+
+  test("concept indices rank every board; the page adds inflow, or is said to have failed", async () => {
+    const { client } = clientOf((path) =>
+      path.endsWith("ths-index-list")
+        ? {
+            item: [
+              { thscode: "1.TI", name: "甲" },
+              { thscode: "2.TI", name: "乙" },
+            ],
+          }
+        : {
+            item: [
+              { thscode: "1.TI", price_change_ratio_pct: -1.404667, turnover: 10 },
+              { thscode: "2.TI", price_change_ratio_pct: 2, turnover: null },
+            ],
+          },
+    );
+    const at = "2026-12-09T03:00:00Z";
+    expect(await flowsOf(client, at, at, failing).concepts()).toMatchObject({
+      source: "THS",
+      akshare_failed: "page changed",
+      boards_count: 2,
+      rising: 1,
+      strongest: [
+        { name: "乙", change_percent: 2, turnover_cny: null },
+        { name: "甲", change_percent: -1.4 },
+      ],
+    });
+    const row = (n: number, name: string, change: number) => [n, name, change, 3, 9, "x", 1];
+    const page = {
+      call: async () => ({
+        columns: ["序号", "行业", "行业-涨跌幅", "净额", "公司家数", "领涨股", "领涨股-涨跌幅"],
+        rows: [row(3, "甲", -1.3)],
+      }),
+    } as unknown as AkshareBridge;
+    const joined = await flowsOf(client, at, at, page).concepts();
+    expect(joined.boards_count).toBe(2);
+    expect(joined.strongest[0]).toEqual({ name: "乙", change_percent: 2, turnover_cny: null });
+    expect(joined.weakest[0]).toMatchObject({ name: "甲", change_percent: -1.4, net_inflow_cny: 3e8 });
+    // Without THS's key the page is all there is, and the gap in its numbers is told.
+    expect(
+      await flows(
+        page,
+        () => new Date(at),
+        () => Date.parse(at),
+      ).concepts(),
+    ).toMatchObject({
+      boards_count: 1,
+      boards_missing: 2,
+    });
+    await expect(
+      flows(
+        failing,
+        () => new Date(at),
+        () => Date.parse(at),
+      ).concepts(),
+    ).rejects.toThrow("page changed");
   });
 });
