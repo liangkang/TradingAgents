@@ -1,9 +1,8 @@
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The whole transcript as Markdown: every question, what the main agent thought (while this terminal still holds
- * it), every call with its result or failure, each sub-agent's gist, and the answers as written. `/export`
- * writes it to a file.
+ * The whole transcript as Markdown: every question, every call with its result or failure, each sub-agent's
+ * gist, and the answers as written; what the main agent thought is left out. `/export` writes it to a file.
  */
 
 import { APP_TITLE, message, type Preview, printable, sourceLine } from "../contracts/index.js";
@@ -72,16 +71,9 @@ function section(block: Block): string | undefined {
         "",
         ...block.sources.map((source) => `- ${printable(sourceLine(source))}`),
       ].join("\n");
-    case "thought": {
-      const heading = `> _${message("app.thoughtFor", { durationMs: block.durationMs })}_`;
-      const text = printable(block.text).trim();
-      return text
-        ? `${heading}\n>\n${text
-            .split("\n")
-            .map((line) => (line ? `> ${line}` : ">"))
-            .join("\n")}`
-        : heading;
-    }
+    case "thought":
+      // What the agent thought is shown in the terminal only, never written to the file.
+      return undefined;
     case "tool": {
       const what = [block.name, block.label].filter(Boolean).join(" ");
       const elapsed = block.elapsedMs !== undefined ? shortDuration(block.elapsedMs) : "";

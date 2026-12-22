@@ -55,3 +55,12 @@ describe("exports without the maker", () => {
     expect(text).not.toContain("Tauric");
   });
 });
+
+test("the exported transcript leaves out what the agent thought", () => {
+  const blocks: Block[] = [
+    { id: "q", kind: "question", text: "茅台贵吗" },
+    { id: "t", kind: "thought", durationMs: 1200, text: "先看市盈率" },
+    { id: "m", kind: "message", text: "不贵。" },
+  ];
+  expect(transcriptMarkdown(blocks)).toBe("## › 茅台贵吗\n\n不贵。\n");
+});
