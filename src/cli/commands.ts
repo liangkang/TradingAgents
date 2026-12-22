@@ -64,7 +64,7 @@ type CommandContext = {
   /** Put `text` on the clipboard, every way this terminal allows. */
   copy(text: string): Copied;
   exit(): void;
-  /** The session so far as Markdown, without what the agent thought. */
+  /** The session so far as Markdown: its questions and answers. */
   transcript(): string;
   /** The last completed answer as a report, if there is one. */
   report(): Report | undefined;

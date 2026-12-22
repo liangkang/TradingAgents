@@ -395,7 +395,7 @@ event odds from Polymarket; the rest is not available.
   "app.exportPdf": () => "PDF report",
   "app.exportPdfNote": () => "the last answer, set as a report",
   "app.exportMd": () => "Markdown",
-  "app.exportMdNote": () => "the whole transcript",
+  "app.exportMdNote": () => "every question and its answer",
   "app.exportBoth": () => "Both",
   "app.exportBothNote": () => "the report and the transcript, as two files",
   "app.exportNoAnswer": () => "no answer yet",

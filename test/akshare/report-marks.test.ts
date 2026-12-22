@@ -56,11 +56,43 @@ describe("exports without the maker", () => {
   });
 });
 
-test("the exported transcript leaves out what the agent thought", () => {
-  const blocks: Block[] = [
-    { id: "q", kind: "question", text: "茅台贵吗" },
-    { id: "t", kind: "thought", durationMs: 1200, text: "先看市盈率" },
-    { id: "m", kind: "message", text: "不贵。" },
+describe("the exported transcript", () => {
+  const block = (body: object) => ({ id: "x", gap: 0, ...body }) as Block;
+  const question = block({ kind: "question", text: "茅台贵吗" });
+  const steps = [
+    block({ kind: "thought", durationMs: 1200, text: "先看市盈率" }),
+    block({ kind: "message", text: "我先查一下行情。" }),
+    block({ kind: "tool", name: "quote", summary: "1400", nested: false }),
   ];
-  expect(transcriptMarkdown(blocks)).toBe("## › 茅台贵吗\n\n不贵。\n");
+
+  test("holds each question with its final answer and sources only", () => {
+    const source = { id: "e1", n: 1, tool: "quote", label: "600519", source: "akshare" };
+    const text = transcriptMarkdown([
+      question,
+      ...steps,
+      block({ kind: "message", text: "不贵 [1]。" }),
+      block({ kind: "sources", sources: [source] }),
+      block({
+        kind: "turnEnd",
+        answered: { session: "s", question: "茅台贵吗", answer: "不贵 [1]。", sources: [source], at: "" },
+        durationMs: 1,
+        inputTokens: 1,
+        outputTokens: 1,
+      }),
+      block({ kind: "notice", level: "warn", text: "/report is not a command" }),
+    ]);
+    expect(text).toStartWith("## › 茅台贵吗\n\n不贵 [1]。\n\nSources:\n\n- [1] quote 600519");
+    expect(text.trimEnd().split("\n")).toHaveLength(7);
+  });
+
+  test("a stopped turn keeps what it had written, its open code block closed", () => {
+    const text = transcriptMarkdown([
+      question,
+      ...steps,
+      block({ kind: "message", text: "```\na" }),
+      block({ kind: "message", text: "b", joined: true }),
+      question,
+    ]);
+    expect(text).toBe("## › 茅台贵吗\n\n我先查一下行情。\n\n```\na\nb\n```\n\n## › 茅台贵吗\n");
+  });
 });
