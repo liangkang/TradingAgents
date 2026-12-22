@@ -17,6 +17,7 @@
 | `/help`      | commands and keys                                                                                 |
 | `/status`    | the model, data, sync and session                                                                 |
 | `/new`       | start a new session                                                                               |
+| `/clear`     | clear the context: the same as `/new`                                                             |
 | `/resume`    | resume an earlier session, here or in your Tauric account; Ctrl+D on one deletes it, after asking |
 | `/model`     | choose the model this session and new ones run on                                                 |
 | `/login`     | connect a provider, or add a Tauric API key                                                       |
@@ -70,6 +71,12 @@ Sources:
 `tradingagents acp` serves the [Agent Client Protocol](https://agentclientprotocol.com) on standard input and output, for clients that show the conversation themselves (Zed, Orca and others). Each conversation is a saved session: the client resumes it by its id, and `tradingagents sessions` lists it as any other. A question shows as it does in the terminal: the answer streams with its citations numbered and its sources after it, each tool call is a call of its own, the plan is the client's plan, and an agent the main agent briefs shows its calls and its report inside the call that briefed it.
 
 The client switches the mode between auto and plan; in plan mode the reply is a research plan, and asking to carry it out (in either mode) runs it. Stopping in the client stops the running question. `--model`, `--reasoning` and `--limit` apply to every session it opens. A question the agent would ask you (`ask_user`) is not asked: as with `-p`, it goes on with what it has.
+
+A client can list the saved sessions and open one with its conversation shown again. Sessions belong to no folder, so all of them are listed whichever folder the client asks for; those only in your Tauric account are not listed.
+
+The MCP servers a client gives a session over stdio are started in the session's folder, and their tools are the main agent's; the servers get none of this app's environment beyond the basics (`PATH`, `HOME` and the like) and what the client sets. A tool its server does not mark read-only runs only once you allow it in the client: once, or for the conversation. A server that cannot be started is named ahead of the first answer, and the session goes on without it. HTTP and SSE servers are not supported.
+
+Typing `/clear` clears the context: the client's conversation goes on in a new saved session, and the earlier one is kept. The client still knows the conversation by its first id, so reopening that id after a restart opens the earlier session; the new one is in the list under the id the reply gives.
 
 ## Sessions
 

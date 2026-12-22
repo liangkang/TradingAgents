@@ -37,6 +37,7 @@ import {
   type RestoredEvidence,
   restoreEvidence,
 } from "../tools/evidence-store.js";
+import type { Tool } from "../tools/tool.js";
 import type { RunRecord } from "./delegation.js";
 import {
   type AskOptions,
@@ -98,6 +99,8 @@ export type EngineBuilder = (init: {
   restore?: RestoredState;
   /** The session's recorded results, written to its file as they are published. */
   evidence?: EvidenceStore;
+  /** Tools besides the app's own (an ACP client's MCP servers'). */
+  extraTools?: readonly Tool[];
 }) => Engine;
 
 /** A model for the session to run on from its next question: the engine it builds, and its route. */

@@ -149,6 +149,14 @@ export const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: "clear",
+    summary: "clear the context: the same as /new",
+    whileRunning: false,
+    run(context) {
+      context.newSession();
+    },
+  },
+  {
     name: "resume",
     summary: "resume an earlier session, here or in your Tauric account",
     whileRunning: false,

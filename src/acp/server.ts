@@ -7,6 +7,8 @@
  * while one runs waits its turn, as in the terminal.
  */
 import type { Readable } from "node:stream";
+import { COMMANDS_UPDATE, clearedUpdates, isClear, replayUpdates } from "../cn/acp.js";
+import { openServers, type SessionTools, setupOf } from "../cn/acp-mcp.js";
 import {
   APP_NAME,
   APP_TITLE,
@@ -16,6 +18,7 @@ import {
   VERSION,
 } from "../contracts/index.js";
 import type { Session, TurnOutcome } from "../engine/index.js";
+import type { Tool } from "../tools/tool.js";
 import { peerOf, RPC, RpcError, type Sink, serve } from "./rpc.js";
 import { promptUsage, TurnUpdates } from "./updates.js";
 
@@ -37,17 +40,25 @@ export type AcpSession = Pick<Session, "id" | "ask" | "close" | "replay">;
 /** A session opened: the model it runs on (`provider/model`), and that model's context window, when known. */
 export type AcpOpened = { session: AcpSession; model: string; window?: number };
 
-/** Opens sessions: a new one, or a saved one by its id. */
+/** Opens sessions: a new one, or a saved one by its id, with the tools of the client's MCP servers. */
 export type AcpSessions = {
-  start(): Promise<AcpOpened>;
-  resume(id: string): Promise<AcpOpened>;
+  start(tools: Tool[]): Promise<AcpOpened>;
+  resume(id: string, tools: Tool[]): Promise<AcpOpened>;
+  /** One page of the saved sessions, as `session/list` answers. */
+  list(params: unknown): Promise<object>;
+  /** Every event a saved session recorded. */
+  history(id: string): Promise<EventEnvelope[]>;
 };
 
 type Open = {
+  /** The id the client knows it by; after /clear the session itself is another. */
+  id: string;
   session: AcpSession;
   model: string;
   window: number | undefined;
   mode: Mode;
+  /** The MCP servers the client gave the session; they outlive a /clear. */
+  mcp: SessionTools;
   /** The results the session recorded, which an answer may cite. */
   recorded: Set<string>;
   /** The question running or waiting, which the next one waits for. */
@@ -68,20 +79,48 @@ export async function serveAcp(sessions: AcpSessions, input: Readable, output: S
     if (!found) throw new RpcError(RPC.invalidParams, `No open session ${id}.`);
     return found;
   };
-  const opened = ({ session, model, window }: AcpOpened) => {
+  /** Open a session in the folder and with the MCP servers `params` give. */
+  const openWith = async (params: unknown, start: (tools: Tool[]) => Promise<AcpOpened>) => {
+    let id = "";
+    const mcp = await openServers(setupOf(params), (asked, signal) =>
+      peer.request("session/request_permission", { sessionId: id, ...asked }, signal),
+    );
+    try {
+      const entry = opened(await opening(() => start(mcp.tools)), mcp);
+      id = entry.id;
+      return entry;
+    } catch (error) {
+      await mcp.close();
+      throw error;
+    }
+  };
+  const opened = ({ session, model, window }: AcpOpened, mcp: SessionTools) => {
     const { events } = session.replay;
     const entry: Open = {
+      id: session.id,
       session,
       model,
       window,
       // A resumed session goes on in the mode its last question was asked in.
       mode: lastMode(events) ?? "auto",
+      mcp,
       recorded: new Set(recordedIds(events)),
       queue: Promise.resolve(),
       stop: new AbortController(),
     };
     open.set(session.id, entry);
+    // Sent once the request that opened it is answered: the client knows the session only then.
+    setTimeout(() => update(entry.id, COMMANDS_UPDATE), 0);
     return entry;
+  };
+  /** `/clear`: the client's session goes on in a new saved one, its mode kept. */
+  const clear = async (entry: Open) => {
+    const earlier = entry.session;
+    const { session, model, window } = await opening(() => sessions.start(entry.mcp.tools));
+    Object.assign(entry, { session, model, window, recorded: new Set<string>() });
+    await earlier.close();
+    for (const body of clearedUpdates(earlier.id, session.id, window)) update(entry.id, body);
+    update(entry.id, { sessionUpdate: "config_option_update", configOptions: configOptions(entry) });
   };
   // The mode and the model, both as session config options and as the older modes and models. The model
   // is the one its settings chose; it is changed there (`/model` in the terminal), not here.
@@ -123,7 +162,7 @@ export async function serveAcp(sessions: AcpSessions, input: Readable, output: S
     open.delete(id);
     entry.stop.abort();
     await entry.queue.catch(() => {});
-    await entry.session.close();
+    await Promise.allSettled([entry.mcp.close(), entry.session.close()]);
   };
 
   const prompt = async (params: unknown) => {
@@ -131,12 +170,23 @@ export async function serveAcp(sessions: AcpSessions, input: Readable, output: S
     const question = promptText(params);
     if (!question.trim()) throw new RpcError(RPC.invalidParams, "The question is empty.");
     const { signal } = entry.stop;
-    const asked = entry.queue.then(() => {
+    const asked = entry.queue.then(async () => {
       if (signal.aborted) return undefined;
-      return ask(entry, question, signal, (body) => update(entry.session.id, body));
+      // A server that could not be used is said once, ahead of the first answer.
+      for (const problem of entry.mcp.problems.splice(0))
+        update(entry.id, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `> ${problem}\n\n` },
+        });
+      if (isClear(question)) {
+        await clear(entry);
+        return "cleared" as const;
+      }
+      return ask(entry, question, signal, (body) => update(entry.id, body));
     });
     entry.queue = asked.catch(() => {});
     const outcome = await asked;
+    if (outcome === "cleared") return { stopReason: "end_turn" };
     if (!outcome || outcome.status === "cancelled") return { stopReason: "cancelled" };
     if (outcome.status === "failed") {
       const error = outcome.error;
@@ -160,21 +210,29 @@ export async function serveAcp(sessions: AcpSessions, input: Readable, output: S
     initialize: () => ({
       protocolVersion: PROTOCOL_VERSION,
       agentCapabilities: {
-        loadSession: false,
+        loadSession: true,
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         mcpCapabilities: { http: false, sse: false },
-        sessionCapabilities: { resume: {}, close: {} },
+        sessionCapabilities: { list: {}, resume: {}, close: {} },
       },
       authMethods: [],
       agentInfo: { name: APP_NAME, title: APP_TITLE, version: VERSION },
     }),
-    "session/new": async () => {
-      const entry = opened(await opening(() => sessions.start()));
-      return { sessionId: entry.session.id, ...state(entry) };
+    "session/new": async (params: unknown) => {
+      const entry = await openWith(params, (tools) => sessions.start(tools));
+      return { sessionId: entry.id, ...state(entry) };
+    },
+    "session/list": (params: unknown) => sessions.list(params),
+    "session/load": async (params: unknown) => {
+      const id = field(params, "sessionId");
+      const entry = open.get(id) ?? (await openWith(params, (tools) => sessions.resume(id, tools)));
+      const events = await opening(() => sessions.history(entry.session.id));
+      for (const body of replayUpdates(events)) update(id, body);
+      return state(entry);
     },
     "session/resume": async (params: unknown) => {
       const id = field(params, "sessionId");
-      const entry = open.get(id) ?? opened(await opening(() => sessions.resume(id)));
+      const entry = open.get(id) ?? (await openWith(params, (tools) => sessions.resume(id, tools)));
       return state(entry);
     },
     "session/close": async (params: unknown) => {
@@ -215,7 +273,7 @@ export async function serveAcp(sessions: AcpSessions, input: Readable, output: S
     const ended = () => {
       for (const entry of open.values()) entry.stop.abort();
     };
-    await serve(input, output, { requests, notifications, ended });
+    await serve(input, output, { requests, notifications, answered: peer.answered, ended });
   } finally {
     await Promise.allSettled([...open.keys()].map(close));
   }

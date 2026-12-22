@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * JSON-RPC 2.0 as the Agent Client Protocol carries it over stdio: one JSON message a line. The agent
- * answers the client's requests, takes its notifications, and sends notifications of its own; it asks the
- * client nothing, so a response that reaches it is passed over.
+ * answers the client's requests, takes its notifications, and sends notifications and requests of its own.
  */
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { errorText } from "../contracts/index.js";
+import { APP_NAME, errorText } from "../contracts/index.js";
 
 /** The error codes JSON-RPC defines, and the protocol's own for a client that must sign in first. */
 export const RPC = {
@@ -35,7 +34,13 @@ type Handler = (params: unknown) => unknown;
 /** Where messages go: a Node writable stream, or anything that takes a line. */
 export type Sink = { write(text: string): unknown };
 
-export type Peer = { notify(method: string, params: unknown): void };
+export type Peer = {
+  notify(method: string, params: unknown): void;
+  /** Ask the client; an abort stops the wait. */
+  request(method: string, params: unknown, signal: AbortSignal): Promise<unknown>;
+  /** Take the client's answer to a request. */
+  answered(message: { id?: Id; result?: unknown; error?: { message?: unknown } }): void;
+};
 
 /**
  * Read messages from `input` until it ends, answering each request by its handler and handing each
@@ -48,6 +53,7 @@ export async function serve(
   handlers: {
     requests: Record<string, Handler>;
     notifications: Record<string, (params: unknown) => void>;
+    answered?: Peer["answered"];
     ended?: () => void;
   },
 ): Promise<void> {
@@ -77,7 +83,10 @@ export async function serve(
       continue;
     }
     const { id, method, params } = message;
-    if (typeof method !== "string") continue;
+    if (typeof method !== "string") {
+      handlers.answered?.(message);
+      continue;
+    }
     if (id === undefined) {
       try {
         handlers.notifications[method]?.(params);
@@ -99,9 +108,32 @@ export async function serve(
   await Promise.all(running);
 }
 
-/** A peer that sends notifications to `output`. */
+/** A peer that sends notifications and requests to `output`. */
 export function peerOf(output: Sink): Peer {
+  const waiting = new Map<Id, { resolve(value: unknown): void; reject(error: Error): void }>();
+  let nextId = 0;
   return {
+    async request(method, params, signal) {
+      signal.throwIfAborted();
+      const id = `${APP_NAME}-${++nextId}`;
+      let stop = () => {};
+      try {
+        return await new Promise((resolve, reject) => {
+          stop = () => reject(new Error("cancelled"));
+          signal.addEventListener("abort", stop, { once: true });
+          waiting.set(id, { resolve, reject });
+          output.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+        });
+      } finally {
+        signal.removeEventListener("abort", stop);
+        waiting.delete(id);
+      }
+    },
+    answered({ id, result, error }) {
+      const one = waiting.get(id ?? null);
+      if (error) one?.reject(new Error(String(error.message ?? "the client answered with an error")));
+      else one?.resolve(result);
+    },
     notify: (method, params) => output.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`),
   };
 }

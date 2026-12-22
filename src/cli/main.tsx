@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { serveAcp } from "../acp/server.js";
+import { savedEvents, sessionPage } from "../cn/acp.js";
 import { reportChinaData, startChinaData } from "../cn/startup.js";
 // Copyright 2026 Tauric Research
 // SPDX-License-Identifier: Apache-2.0
@@ -343,17 +344,31 @@ async function main(argv: string[]): Promise<number> {
     // Each session runs on the model chosen as it opens, as a session started or resumed in the chat does.
     const code = await serveAcp(
       {
-        start: async () => {
+        start: async (extraTools) => {
           const runs = await chooseFor();
-          const session = await Session.start(paths.home, runs.build, report, runs.sync);
+          const session = await Session.start(
+            paths.home,
+            (init) => runs.build({ ...init, extraTools }),
+            report,
+            runs.sync,
+          );
           return { session, model: modelLabel(runs.model), window: runs.context.window };
         },
-        resume: async (id) => {
+        resume: async (id, extraTools) => {
           const runs = await chooseFor(id);
           const replayKey = modelReplayKey(runs.model);
-          const session = await Session.resume(paths.home, id, replayKey, runs.build, report, runs.sync);
+          const session = await Session.resume(
+            paths.home,
+            id,
+            replayKey,
+            (init) => runs.build({ ...init, extraTools }),
+            report,
+            runs.sync,
+          );
           return { session, model: modelLabel(runs.model), window: runs.context.window };
         },
+        list: (params) => sessionPage(paths.home, params),
+        history: (id) => savedEvents(paths.home, id),
       },
       process.stdin,
       process.stdout,

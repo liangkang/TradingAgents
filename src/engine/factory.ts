@@ -37,6 +37,7 @@ import { type ProviderDeps, providerOf } from "../models/providers.js";
 import { computeTools, dataTools } from "../tools/catalog.js";
 import type { EvidenceStore } from "../tools/evidence-store.js";
 import { evidenceTool, ToolRegistry } from "../tools/index.js";
+import type { Tool } from "../tools/tool.js";
 import { Engine, type RestoredState } from "./engine.js";
 import { Memory } from "./memory.js";
 import type { ClosesSource } from "./settlement.js";
@@ -74,6 +75,8 @@ type EngineSettings = {
   catalog?: Catalog;
   /** Whether a person is there to answer the main agent's questions (the terminal UI). */
   asks?: boolean;
+  /** Tools of the user's own MCP servers, for the main agent (src/cn/acp-mcp.ts). */
+  extraTools?: readonly Tool[];
 };
 
 /**
@@ -184,7 +187,7 @@ export function createEngine(settings: EngineSettings): Engine {
   const offered = dataTools(data, clock, providers.akshare);
   // Every tool is offered; one whose data no source here serves says so when called, and the
   // session shows the sign-up nudge then (once).
-  const tools = offered.map(([, tool]) => tool);
+  const tools = [...offered.map(([, tool]) => tool), ...(settings.extraTools ?? [])];
   const capabilityOf = new Map(offered.map(([capability, tool]) => [tool.name, capability]));
   const hasMarketData = served.has("priceHistory");
   const missing = [...new Set(offered.map(([capability]) => capability))].filter((c) => !served.has(c));
